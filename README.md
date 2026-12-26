@@ -58,3 +58,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -I firmware/include firmware/tests/protocol
 ```
 
 Workflow **IoT CI** biên dịch firmware với example header và chạy Docker Compose thật (MongoDB + Mosquitto TLS + API + Nginx) cùng thiết bị LED giả lập. Để chạy integration, dùng **bản clone sạch riêng** không có .env, cert hoặc volume vận hành: `npm ci --prefix backend && bash tests/integration/run.sh`. Script dùng network/volume riêng, cổng loopback 18080/18883; chỉ tháo stack thử của nó. Không cần secrets GitHub và không deploy lên VPS.
+
+## Image staging demo công khai (chỉ đọc)
+
+Nhánh `deploy/v1.2-readonly-demo` đóng gói UI và tiến trình demo độc lập trong `web/Dockerfile.demo`. Image không chứa API điều khiển, MQTT, MongoDB hay thiết bị thật. Chỉ có dữ liệu giả lập; HTTP 8080 nội bộ và `/health`, giữ nguyên chế độ desktop localhost ở trên. Container chạy UID1000, hỗ trợ filesystem read-only, không cần capability hoặc volume. CI kiểm thử image với giới hạn 192 MiB / 0,25 CPU và phát hành theo digest lên GHCR; chỉ triển khai digest đã kiểm thử qua policy staging, không mở trực tiếp cổng ra internet.

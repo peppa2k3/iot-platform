@@ -47,7 +47,9 @@ const server=createServer({maxHeaderSize:8192,headersTimeout:10000,requestTimeou
  if(!raw.startsWith('/')||raw.startsWith('//')||raw.length>512||raw.includes('\\'))return json(req,res,400,{error:'invalid_request'});
  let url;try{url=new URL(raw,'http://demo.invalid');}catch{return json(req,res,400,{error:'invalid_request'});}
  const p=url.pathname;
- if(files.has(p)&&!url.search){const f=files.get(p);return send(req,res,200,f.type,f.body);}
+ // The host broker probes the exact root route with one unpredictable 16-hex marker.
+ const brokerProbe=p==='/'&&/^\?infra_check=[a-f0-9]{16}$/.test(url.search);
+ if(files.has(p)&&(!url.search||brokerProbe)){const f=files.get(p);return send(req,res,200,f.type,f.body);}
  if(p==='/health')return json(req,res,200,{status:'ok',mode:'public-readonly-demo'});
  if(p==='/robots.txt')return send(req,res,200,'text/plain; charset=utf-8','User-agent: *\nDisallow: /\n');
  if(p==='/api/auth/me')return json(req,res,200,{username:'Khách demo',role:'viewer',permissions:['device:read'],demo:true});
