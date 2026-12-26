@@ -4,6 +4,7 @@ import { log, bus } from './core.js';
 import { Device } from './db.js';
 import { recordAudit } from './audit.js';
 import { config } from './config.js';
+import { credentialRegistryEnabled, isEnrolledDevice } from './provisioner.js';
 import { canActuate, isMomentary } from './protocol.js';
 export { PC_TASK, commandBody, ackSchema } from './protocol.js';
 
@@ -25,7 +26,7 @@ export function envelope(c) {
     issuedAt:new Date(c.createdAt).toISOString(),expiresAt:new Date(c.expiresAt).toISOString()};
 }
 function publish(client,c) {
-  if (!client.connected || client.presenceEpoch!==c.brokerEpoch || Date.now()>=+new Date(c.expiresAt)) return;
+  if ((credentialRegistryEnabled&&!isEnrolledDevice(c.deviceId)) || !client.connected || client.presenceEpoch!==c.brokerEpoch || Date.now()>=+new Date(c.expiresAt)) return;
   client.publish(`iot/${c.deviceId}/cmd`,JSON.stringify(envelope(c)),{qos:1,retain:false},err=>{
     if (err) log.warn({id:c._id,errorType:err.name},'command publish not confirmed');
   });
@@ -40,6 +41,7 @@ async function terminal(filter,status,error) {
   return c;
 }
 export async function sendCommand(client,deviceId,body,user) {
+  if(credentialRegistryEnabled&&!isEnrolledDevice(deviceId)) throw httpError(404,'device_not_found');
   const epoch=client.presenceEpoch;
   if (!client.connected || !epoch) throw httpError(503,'mqtt_unavailable');
   const device=await Device.findById(deviceId).lean();
@@ -65,6 +67,7 @@ export function ackOutcome(c,ack) {
   return {status:'acked'};
 }
 export async function handleAck(id,ack,epoch) {
+  if(credentialRegistryEnabled&&!isEnrolledDevice(id))return;
   const now=new Date();
   const filter={_id:ack.id,deviceId:id,bootId:ack.bootId,brokerEpoch:epoch,expiresAt:{$gt:now},status:'pending'};
   const c=await Command.findOne(filter).lean();
@@ -88,9 +91,11 @@ export async function retryTick(client) {
     {sentAt:{$lte:cutoff}}]}).sort({expiresAt:1}).limit(256).lean();
   for(const c of pending) {
     const where={_id:c._id,attempts:c.attempts};
+    // Stale registry is indistinguishable from revocation here. Never retry
+    // until source of truth is refreshed; TTL still expires pending rows.
     const action=nextStep(c,Date.now(),client.connected,client.presenceEpoch);
     if(action==='interrupted'||action==='expired'||action==='timeout'){await terminal(where,action);continue;}
-    if(action!=='retry') continue;
+    if(action!=='retry' || (credentialRegistryEnabled&&!isEnrolledDevice(c.deviceId))) continue;
     const d=await Device.findById(c.deviceId).lean();
     if(d?.bootId && d.bootId!==c.bootId){await terminal(where,'interrupted','session_changed');continue;}
     if(canActuate(d,c.target,client.presenceEpoch,Date.now(),config.OFFLINE_AFTER_SEC*1000)) continue;
@@ -103,6 +108,10 @@ export async function retryTick(client) {
 export async function interruptOldSession(deviceId,bootId) {
   const old=await Command.find({deviceId,status:'pending',bootId:{$ne:bootId}}).select('_id').lean();
   for(const c of old) await terminal({_id:c._id},'interrupted','session_changed');
+}
+export async function invalidateDeviceCommands(deviceId) {
+  for(const c of await Command.find({deviceId,status:'pending'}).select('_id').lean())
+    await terminal({_id:c._id},'interrupted','credential_changed');
 }
 export function startRetry(client) {
   let busy=false;

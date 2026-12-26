@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { config } from './config.js';
+import { credentialRegistryEnabled,isEnrolledDevice } from './provisioner.js';
 import { isFresh } from './protocol.js';
 import { log, bus } from './core.js';
 
@@ -43,6 +44,10 @@ async function set(d, type, bad, clear, value) {
 
 // trễ (hysteresis) để cảnh báo không bật/tắt liên tục quanh ngưỡng
 async function evaluate(d) {
+  // Pending enrollment is not a disconnected device; suppress alerts for
+  // revoked/unknown identities and for devices not yet seen in this enrollment.
+  if(credentialRegistryEnabled&&!isEnrolledDevice(d._id))return;
+  if((d.enrolledAt&&!d.enrollmentSeenAt)||(!d.firstSeen&&!d.lastSeen))return;
   // PC tắt là bình thường: không cảnh báo mất kết nối
   const pc = !!d.telemetry?.tasks;
   await set(d, 'offline', !pc && d.online === false, pc || d.online === true);

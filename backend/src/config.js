@@ -18,10 +18,24 @@ const env = z.object({
   REAL_DEPLOYMENT: z.enum(['true','false']).default('false').transform(v=>v==='true'),
   SITE_ORIGIN: z.string().url().optional(),
   DEVICE_IDS: z.string().default(''),
+  IOT_PROVISION_URL: z.string().url().optional(),
+  IOT_PROVISION_TOKEN: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  IOT_CA_PATH: z.string().max(255).optional(),
   PC_CONTROL_ENABLED: z.enum(['true','false']).default('false').transform(v=>v==='true'),
   COOKIE_SECURE: z.enum(['true','false']).default('true').transform(v => v === 'true'),
 }).superRefine((v, ctx) => {
   if (!v.MONGO_URL && !v.MONGO_PASSWORD) ctx.addIssue({code:'custom',path:['MONGO_PASSWORD'],message:'required'});
+  const managed=!!(v.IOT_PROVISION_URL||v.IOT_PROVISION_TOKEN||v.IOT_CA_PATH);
+  if(managed){
+    const bad=path=>ctx.addIssue({code:'custom',path:[path],message:'unsafe credential management configuration'});
+    if(!v.IOT_PROVISION_URL||!v.IOT_CA_PATH||!v.IOT_PROVISION_TOKEN||new Set(v.IOT_PROVISION_TOKEN).size<12)bad('IOT_PROVISION_TOKEN');
+    const endpoint=v.REAL_DEPLOYMENT?['http://infra-iot-platform-real-v1-provisioner-1:8091']:
+      ['http://infra-iot-platform-real-v1-provisioner-1:8091','http://provisioner:8091'];
+    if(!endpoint.includes(v.IOT_PROVISION_URL))bad('IOT_PROVISION_URL');
+    if(v.REAL_DEPLOYMENT&&v.IOT_CA_PATH!=='/run/iot/ca.crt')bad('IOT_CA_PATH');
+    if(v.DEVICE_IDS)bad('DEVICE_IDS');
+    if([v.ADMIN_PASSWORD,v.JWT_SECRET,v.MONGO_PASSWORD,v.MQTT_PASSWORD].includes(v.IOT_PROVISION_TOKEN))bad('IOT_PROVISION_TOKEN');
+  }
   if(v.REAL_DEPLOYMENT){
     const issue=(path)=>ctx.addIssue({code:'custom',path:[path],message:'unsafe real deployment configuration'});
     const origin=v.SITE_ORIGIN && URL.canParse(v.SITE_ORIGIN) ? new URL(v.SITE_ORIGIN) : null;

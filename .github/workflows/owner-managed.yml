@@ -1,0 +1,29 @@
+name: Owner-managed IoT qualification
+on:
+  push:
+    branches: [feat/v1.4-owner-management, deploy/v1.4-owner-management]
+  pull_request:
+    branches: [feat/v1.4-owner-management, deploy/v1.4-owner-management]
+permissions:
+  contents: read
+jobs:
+  managed-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            web/package-lock.json
+      - run: npm --prefix backend ci
+      - run: npm --prefix web ci
+      - run: python3 -m unittest discover -s provisioner/tests -p 'test_*.py' -v
+      - run: python3 -m unittest discover -s tests -p 'test_migrate_dynsec.py' -v
+      - name: Test production images at exact managed resource caps (no publish/deploy)
+        run: bash tests/integration/run-managed.sh

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Users, call } from './auth.jsx';
+import { call } from './auth.jsx';
 import { Alerts, Settings } from './manage.jsx';
+import { OwnerManagement, canManageOwner } from './owner.jsx';
 import { fleetFilter, mergeCommands, mergeHistory, HISTORY_LIMIT } from './live.js';
 import { FILTERS, FleetSummary, HistoryChart } from './overview.jsx';
 
@@ -39,7 +40,7 @@ export function useFleet(onLogout, active = true) {
         if (disposed || controller.signal.aborted || syncing !== controller) return;
         const devices = Object.fromEntries(list.map(d => [d._id, d]));
         for (const [id, d] of changedSinceSnapshot) devices[id] = d;
-        setState(s => ({ ...s, devices, live: true, epoch: s.epoch + 1, alertVer: s.alertVer + 1 }));
+        setState(s => ({ ...s, devices, history:Object.fromEntries(Object.entries(s.history).filter(([id])=>id in devices)),commands:Object.fromEntries(Object.entries(s.commands).filter(([id])=>id in devices)), live: true, epoch: s.epoch + 1, alertVer: s.alertVer + 1 }));
       } catch (err) {
         if (disposed || controller.signal.aborted || syncing !== controller) return;
         if (err.status === 401) onLogout();
@@ -77,6 +78,7 @@ export function useFleet(onLogout, active = true) {
       if (disposed || typeof c?.deviceId !== 'string') return;
       setState(s => ({ ...s, commands: { ...s.commands, [c.deviceId]: mergeCommands(s.commands[c.deviceId], [c]) } }));
     });
+    es.addEventListener('registry',()=>{if(!disposed)catchUp();});
     es.addEventListener('alert', () => { if (!disposed) setState(s => ({ ...s, alertVer: s.alertVer + 1 })); });
     return () => { disposed = true; connected = false; clearSync(); es.close(); };
   }, [onLogout, active]);
@@ -224,6 +226,8 @@ function Device({ d, incoming, events, epoch, live, can, manage, pc }) {
 }
 
 export function App({ me, onLogout }) {
+  const [page,setPage]=useState('dashboard');
+  const isOwner=canManageOwner(me);
   const { devices, history, commands, epoch, live, alertVer } = useFleet(onLogout);
   const [search, setSearch] = useState('');
   const [room, setRoom] = useState('');
@@ -239,12 +243,16 @@ export function App({ me, onLogout }) {
         <div><small className="eyebrow">GIÁM SÁT & ĐIỀU KHIỂN</small><h1>Trạm điều khiển IoT</h1></div>
         <div className="account"><span>{me.username} <small>({me.role})</small></span>{!me.demo&&<button onClick={()=>call('/api/auth/logout','POST').then(onLogout)}>Đăng xuất</button>}</div>
       </div>
+      {isOwner&&<nav aria-label="Điều hướng" className="owner-nav">
+        <button aria-current={page==='dashboard'?'page':undefined} onClick={()=>setPage('dashboard')}>Giám sát</button>
+        <button aria-current={page==='owner'?'page':undefined} onClick={()=>setPage('owner')}>Quản lý thiết bị</button>
+      </nav>}
+      {isOwner&&page==='owner'?<OwnerManagement me={me} onLogout={onLogout}/>:<>
       {me.demo&&<aside className="demo-banner" aria-label="Chế độ demo"><strong>DEMO · CHỈ ĐỌC</strong><span>Dữ liệu hoàn toàn giả lập. Không có tài khoản thật, không kết nối hay điều khiển thiết bị thật. Số liệu mẫu cập nhật mỗi 5 giây.</span></aside>}
       <div className={`connection-banner ${live?'connected':'disconnected'}`} role="status"><span className="connection-dot" />
         {live ? 'Đang nhận dữ liệu trực tiếp' : 'Đang kết nối lại máy chủ…'} <small>{live?'Đã đồng bộ thiết bị':'Tạm khóa điều khiển; không xác minh số liệu hiện tại'}</small>
       </div>
-      {me.permissions.includes('user:manage') && <Users me={me} />}
-      {!list.length && (live ? <p>Chưa có thiết bị. Thêm thiết bị bằng scripts/add-device.sh rồi cấp nguồn cho ESP32.</p> : <p>Đang tải danh sách thiết bị.</p>)}
+      {!list.length && (live ? <p>Chưa có thiết bị. Chủ hệ thống có thể đăng ký trong mục Quản lý thiết bị.</p> : <p>Đang tải danh sách thiết bị.</p>)}
       <FleetSummary list={list} live={live} health={health} onHealth={setHealth}/>
       <Alerts version={alertVer} names={names} canAck={live&&me.permissions.includes('device:command')} />
       {list.length > 0 && <div className="toolbar">
@@ -261,6 +269,7 @@ export function App({ me, onLogout }) {
       <div className="section-heading"><h2>Thiết bị</h2><small aria-live="polite">{shown.length}/{list.length} thiết bị hiển thị</small></div>
       <div className="grid">{shown.map(d => <Device key={d._id} d={d} incoming={history[d._id]} events={commands[d._id]} epoch={epoch} live={live} can={me.permissions.includes('device:command')} manage={me.permissions.includes('device:manage')} pc={me.permissions.includes('pc:control')} />)}</div>
       {list.length > 0 && !shown.length && <p className="empty-state">{!live&&health!=='all'?'Chưa xác minh trạng thái kết nối. Xóa lọc để xem thiết bị đã nhận.':'Không tìm thấy thiết bị phù hợp.'} <button onClick={reset}>Xóa lọc</button></p>}
+      </>}
     </main>
   );
 }

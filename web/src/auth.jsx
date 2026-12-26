@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
-export const call = async (url, method = 'GET', body, { signal } = {}) => {
-  const timeout = AbortSignal.timeout(8000);
+export const call = async (url, method = 'GET', body, { signal, timeoutMs=8000 } = {}) => {
+  const timeout = AbortSignal.timeout(timeoutMs);
   const r = await fetch(url, { method, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
     body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
@@ -25,32 +25,5 @@ export function Login({ onLogin }) {
       </form>
       {error && <p role="alert">{error}</p>}
     </main>
-  );
-}
-
-export function Users({ me }) {
-  const [users, setUsers] = useState([]);
-  const [error, setError] = useState('');
-  const load = () => call('/api/users').then(setUsers).catch(e => setError(e.message));
-  useEffect(() => { load(); }, []);
-  const run = p => p.then(() => { setError(''); load(); }).catch(e => setError(e.message));
-  const roles = ['viewer', 'operator', 'admin'].map(r => <option key={r}>{r}</option>);
-  return (
-    <details>
-      <summary>Quản lý người dùng</summary>
-      <ul>{users.map(u => (
-        <li key={u.username}>{u.username}{' '}
-          <select value={u.role} disabled={u.username === me.username} onChange={e => run(call(`/api/users/${u.username}`, 'PATCH', { role: e.target.value }))}>{roles}</select>
-          <button disabled={u.username === me.username} onClick={() => run(call(`/api/users/${u.username}`, 'PATCH', { active: !u.active }))}>{u.active ? 'Khóa' : 'Mở khóa'}</button>
-        </li>
-      ))}</ul>
-      <form onSubmit={e => { const f = e.target; run(call('/api/users', 'POST', values(e)).then(() => f.reset())); }}>
-        <input name="username" placeholder="Tài khoản mới" required />
-        <input name="password" type="password" placeholder="Mật khẩu (từ 10 ký tự)" minLength="10" autoComplete="new-password" required />
-        <select name="role">{roles}</select>
-        <button>Thêm người dùng</button>
-      </form>
-      {error && <p role="alert">{error}</p>}
-    </details>
   );
 }

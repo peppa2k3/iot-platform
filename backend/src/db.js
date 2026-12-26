@@ -6,7 +6,9 @@ const device = new mongoose.Schema({
   _id: String, online: {type:Boolean, default:false}, lastSeen: Date, telemetry: Object,
   protocolVersion: Number, bootId: String, presenceEpoch: String, reportEpoch: String,
   lastReportAt: Date, lastTelemetryAt: Date, sensorState: String,
-  name: String, room: String, tempMax: Number, humMax: Number,
+  name: String, room: String, location: String, group: String, commissioned: {type:Boolean,default:false},
+  enrolledAt: Date, enrollmentSeenAt: Date, firstSeen: Date, blockedBootId: String,
+  tempMax: Number, humMax: Number,
 }, { versionKey: false });
 device.index({online:1,lastSeen:1});
 export const Device = mongoose.model('Device', device);

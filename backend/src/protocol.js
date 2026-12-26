@@ -46,9 +46,15 @@ export function canActuate(d, target, epoch, now, ms) {
   return !t?.tasks && typeof t?.[target]==='boolean' ? null:'unsupported';
 }
 export function publicDevice(row, epoch, now, ms) {
-  const {presenceEpoch,reportEpoch,...out}=row;
+  const {presenceEpoch,reportEpoch,blockedBootId,...out}=row;
   out.online=!!out.online && !!epoch && presenceEpoch===epoch && isFresh(out.lastSeen,now,ms);
   out.controlReady=out.online && out.protocolVersion===2 && reportEpoch===epoch && isFresh(out.lastReportAt,now,ms);
+  out.firstSeen=out.firstSeen??out.lastSeen??null;
+  out.location=out.location??out.room??'';
+  out.group=out.group??'';
+  out.commissioned=out.commissioned===true;
+  out.lifecycle=out.enrolledAt&&!out.enrollmentSeenAt?'pending':out.online?'online':out.firstSeen?'offline':'pending';
+  if(out.lifecycle==='pending'){out.online=false;out.controlReady=false;}
   out.sensorReady=out.online && reportEpoch===epoch && out.sensorState==='ok' && hasSample(out.telemetry??{}) && isFresh(out.lastTelemetryAt,now,ms);
   return out;
 }

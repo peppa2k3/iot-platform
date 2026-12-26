@@ -5,6 +5,7 @@ import { log, bus } from './core.js';
 import { Device, Telemetry } from './db.js';
 import { handleAck, interruptOldSession, startRetry } from './commands.js';
 import { hasSample, parsePacket, allowReport } from './protocol.js';
+import { credentialRegistryEnabled, isEnrolledDevice } from './provisioner.js';
 
 async function handleStatus(id,data,epoch,at) {
   const v=data.protocolVersion??1;
@@ -17,11 +18,15 @@ async function handleStatus(id,data,epoch,at) {
   }
   const before=await Device.findById(id).lean();
   if(before?.protocolVersion===2 && v===1) return;
-  const changed=!before || before.presenceEpoch!==epoch || before.bootId!==data.bootId;
-  const set={online:true,lastSeen:at,presenceEpoch:epoch,protocolVersion:v,
+  if(v===2 && before?.blockedBootId===data.bootId)return;
+  const changed=!before || !before.online || before.presenceEpoch!==epoch || before.bootId!==data.bootId;
+  const set={online:true,lastSeen:at,firstSeen:before?.firstSeen??before?.lastSeen??at,
+    enrollmentSeenAt:before?.enrollmentSeenAt??at,presenceEpoch:epoch,protocolVersion:v,
     ...(v===2?{bootId:data.bootId,sensorState:data.sensorState??'unknown'}:{})};
   if(changed) Object.assign(set,{telemetry:{},lastReportAt:null,reportEpoch:null,lastTelemetryAt:null});
-  const d=await Device.findByIdAndUpdate(id,{$set:set},{returnDocument:'after',upsert:true}).lean();
+  const d=await Device.findOneAndUpdate({_id:id,...(v===2?{blockedBootId:{$ne:data.bootId}}:{})},
+    {$set:set},{returnDocument:'after',upsert:!before}).lean();
+  if(!d)return;
   if(v===2 && changed) await interruptOldSession(id,data.bootId);
   bus.emit('device',d);
 }
@@ -35,7 +40,7 @@ async function handleReport(id,data,epoch,at) {
   } else {
     // Older devices remain visible, but can never downgrade or control an enrolled v2 device.
     const before=await Device.findById(id).select('protocolVersion').lean();
-    if(before?.protocolVersion===2)return;
+    if(before?.protocolVersion===2 || credentialRegistryEnabled)return;
     d=await Device.findByIdAndUpdate(id,{$set:{...set,protocolVersion:1}},{returnDocument:'after',upsert:true}).lean();
   }
   if(!d)return;
@@ -82,8 +87,9 @@ export function startMqtt() {
     const msg=epoch && parsePacket(packet.topic.toString(),packet.payload,packet.retain);
     if(!msg){done();return;}
     const {id,kind,data}=msg,at=new Date();
+    if(credentialRegistryEnabled && (!isEnrolledDevice(id) || (kind!=='ack' && data.protocolVersion!==2))){done();return;}
     if(config.REAL_DEPLOYMENT){
-      if(realDeviceIds.size&&!realDeviceIds.has(id)){done();return;}
+      if(!credentialRegistryEnabled && realDeviceIds.size&&!realDeviceIds.has(id)){done();return;}
       if(!allowReport(lastByKind,id,kind,data,Date.now())){done();return;}
     }
     const op=kind==='ack'?handleAck(id,data,epoch):kind==='status'?handleStatus(id,data,epoch,at):handleReport(id,data,epoch,at);

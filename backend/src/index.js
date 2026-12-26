@@ -8,6 +8,7 @@ import { startMqtt } from './mqtt.js';
 import { bootstrapAdmin } from './auth.js';
 import { startAlerts } from './alerts.js';
 import { createApp } from './api.js';
+import { startCredentialRegistry } from './provisioner.js';
 
 const serveUi=process.argv.includes('--serve-ui');
 if(serveUi&&!config.REAL_DEPLOYMENT)throw new Error('The combined real image requires REAL_DEPLOYMENT=true');
@@ -15,6 +16,7 @@ await connectDb();
 await Promise.all([Command.init(), Audit.init(), Device.init(), Telemetry.init()]);
 await bootstrapAdmin();
 await startAlerts();
+await startCredentialRegistry();
 const client = startMqtt();
 const server = createApp(client,{serveUi}).listen(config.PORT, () => log.info('api ready'));
 server.requestTimeout = 15000;
