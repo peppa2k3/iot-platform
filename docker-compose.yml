@@ -70,13 +70,13 @@ services:
     build: ./web
     depends_on: [api]
     networks: [default, proxy]
-    healthcheck: { test: ["CMD","wget","-qO-","http://127.0.0.1/healthz"], interval: 30s, timeout: 5s }
+    healthcheck: { test: ["CMD","wget","-qO-","http://127.0.0.1:8080/healthz"], interval: 30s, timeout: 5s }
     labels:
       traefik.enable: "true"
       traefik.docker.network: ${TRAEFIK_NETWORK}
       traefik.http.routers.iot.rule: Host(`${DOMAIN}`)
       traefik.http.routers.iot.entrypoints: ${TRAEFIK_ENTRYPOINT}
       traefik.http.routers.iot.tls.certresolver: ${TRAEFIK_CERTRESOLVER}
-      traefik.http.services.iot.loadbalancer.server.port: "80"
+      traefik.http.services.iot.loadbalancer.server.port: "8080"
 networks: { proxy: { external: true, name: "${TRAEFIK_NETWORK}" } }
 volumes: { mongo: {}, mqtt: {} }

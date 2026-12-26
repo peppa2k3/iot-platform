@@ -1,5 +1,7 @@
 # IoT Smart Control Platform
 
+> **Nhánh vận hành thật v1.3:** xem [chuẩn bị server ESP32 thật](docs/REAL-DEVICE-DEPLOY.md) và [hướng dẫn tạo secrets, build/flash ESP32](firmware/README.md). Không gọi máy chủ demo là broker vận hành. CI phát hành image thật nhưng không tự mở cổng hoặc thay thế demo.
+
 ESP32 / agent Windows → Mosquitto MQTT → API Node.js + MongoDB → giao diện React qua SSE. Mosquitto mở TLS ra thiết bị; API và MongoDB chỉ dùng mạng Compose nội bộ. Bản 1.1 ổn định giao thức; bản 1.2 bổ sung dashboard vận hành. Nguyên tắc: **kết nối, sức khỏe cảm biến và kết quả lệnh là ba tín hiệu riêng**.
 
 ## Dashboard 1.2

@@ -1,9 +1,10 @@
 import express from 'express';
 import mongoose from 'mongoose';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { ROLES, authRoutes, authenticate, allow, userFromRequest } from './auth.js';
 import { Audit, recordAudit } from './audit.js';
-import { config } from './config.js';
+import { config, realDeviceIds } from './config.js';
 import { idSchema, publicDevice } from './protocol.js';
 import { Alert } from './alerts.js';
 import { log, bus } from './core.js';
@@ -14,15 +15,31 @@ const params = z.object({ id: idSchema });
 const query = z.object({ limit: z.coerce.number().int().min(1).max(500).default(60), minutes: z.coerce.number().int().min(1).max(43200).optional() }).strict();
 const wrap = fn => (req, res, next) => fn(req, res).catch(next);
 
-export function createApp(mqttClient) {
-  const app = express().disable('x-powered-by').set('trust proxy', 2);
+export function createApp(mqttClient, {serveUi=false}={}) {
+  const app = express().disable('x-powered-by').set('trust proxy', serveUi?1:2);
+  if(serveUi){
+    app.use((_req,res,next)=>{
+      res.set({'X-Robots-Tag':'noindex, nofollow','X-Content-Type-Options':'nosniff',
+        'Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer',
+        'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
+      next();
+    });
+    app.get('/robots.txt',(_req,res)=>res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
+  }
+  let streamCount=0;
+  app.use('/api',(req,res,next)=>{
+    res.set('Cache-Control','no-store');
+    if(config.REAL_DEPLOYMENT&&!['GET','HEAD'].includes(req.method)&&req.get('Origin')!==config.SITE_ORIGIN)return res.status(403).json({error:'invalid_origin'});
+    next();
+  });
   const view = d => publicDevice(d, mqttClient.presenceEpoch, Date.now(), config.OFFLINE_AFTER_SEC * 1000);
-  app.get('/api/health', (_q, res) => {
+  app.get(serveUi?['/api/health','/health']:['/api/health'], (_q, res) => {
     const s = { mongo: mongoose.connection.readyState === 1, mqtt: !!(mqttClient.connected && mqttClient.presenceEpoch) };
     res.status(s.mongo && s.mqtt ? 200 : 503).json(s);
   });
   app.use('/api', authRoutes(), authenticate, allow('device:read'));
-  app.get('/api/devices', wrap(async (_q, res) => res.json((await Device.find().sort('_id').lean()).map(view))));
+  app.get('/api/devices', wrap(async (_q, res) => res.json((await Device.find(config.REAL_DEPLOYMENT&&realDeviceIds.size?{_id:{$in:[...realDeviceIds]}}:{}).sort('_id').limit(256).lean()).map(view))));
+  app.use('/api/devices/:id',(req,res,next)=>{if(config.REAL_DEPLOYMENT&&realDeviceIds.size&&!realDeviceIds.has(req.params.id))return res.status(404).json({error:'device_not_found'});next();});
   app.get('/api/devices/:id/telemetry', wrap(async (req, res) => {
     const { id } = params.parse(req.params);
     const { limit, minutes } = query.parse(req.query);
@@ -37,7 +54,7 @@ export function createApp(mqttClient) {
     const { id } = params.parse(req.params);
     const user = req.user.username;
     const body = commandBody.parse(req.body);
-    if ((body.target === 'wake' || PC_TASK.test(body.target)) && !ROLES[req.user.role].includes('pc:control'))
+    if ((body.target === 'wake' || PC_TASK.test(body.target)) && (config.REAL_DEPLOYMENT || !ROLES[req.user.role].includes('pc:control')))
       return res.status(403).json({ error: 'forbidden' });
     res.status(202).json(await sendCommand(mqttClient, id, body, user));
   }));
@@ -65,6 +82,8 @@ export function createApp(mqttClient) {
     res.status(204).end();
   }));
   app.get('/api/stream', (req, res) => {
+    if(streamCount>=20){res.setHeader('Retry-After','15');return res.status(503).json({error:'stream_limit'});}
+    streamCount++;
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
     res.write('retry: 3000\n\n');
     const write = data => {
@@ -86,8 +105,17 @@ export function createApp(mqttClient) {
     const sendTelemetry = x => write(`event: telemetry\ndata: ${JSON.stringify(x)}\n\n`);
     const revoke = name => {if(name===req.user.username)res.end();};
     bus.on('telemetry',sendTelemetry); bus.on('revoke',revoke);
-    res.on('close', () => { clearInterval(ping); bus.off('telemetry',sendTelemetry); bus.off('revoke',revoke); bus.off('device', send); bus.off('command', sendCmd); bus.off('alert', sendAlert); });
+    res.on('close', () => { streamCount--;clearInterval(ping); bus.off('telemetry',sendTelemetry); bus.off('revoke',revoke); bus.off('device', send); bus.off('command', sendCmd); bus.off('alert', sendAlert); });
   });
+  app.use('/api',(_req,res)=>res.status(404).json({error:'not_found'}));
+  if(serveUi){
+    const dist=fileURLToPath(new URL('../web-dist/',import.meta.url));
+    app.use(express.static(dist,{index:'index.html',dotfiles:'deny',fallthrough:true,redirect:false,cacheControl:false,maxAge:0}));
+    app.get('/',(_req,res)=>res.sendFile('index.html',{root:dist,dotfiles:'deny'}));
+    // Current dashboard is a single root route. Don't return the SPA for API misses
+    // or arbitrary paths that might otherwise be mistaken for authenticated data.
+    app.use((_req,res)=>res.status(404).json({error:'not_found'}));
+  }
   app.use((err, _req, res, _next) => {
     const bad = err instanceof z.ZodError;
     if (err.type === 'entity.too.large') return res.status(413).json({error:'request_too_large'});

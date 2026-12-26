@@ -6,4 +6,5 @@ services:
     environment:
       COOKIE_SECURE: 'false'
   web:
-    ports: !override ['127.0.0.1:18080:80']
+    tmpfs: ['/tmp:size=16m,mode=1777']
+    ports: !override ['127.0.0.1:18080:8080']

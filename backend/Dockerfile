@@ -3,5 +3,7 @@ WORKDIR /app
 COPY package*.json .
 RUN npm ci --omit=dev
 COPY src src
-USER node
+ENV NODE_OPTIONS=--max-old-space-size=96
+USER 1000:1000
+HEALTHCHECK --interval=20s --timeout=4s CMD wget -qO /dev/null http://127.0.0.1:3000/api/health || exit 1
 CMD ["node","src/index.js"]

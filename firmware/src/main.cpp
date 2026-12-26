@@ -6,18 +6,24 @@
 #include <DHT.h>
 #include <Preferences.h>
 #include <esp_system.h>
+#include <driver/gpio.h>
 #include <sys/time.h>
 #include "secrets.h"
 #include "command_protocol.h"
+#include "hardware_config.h"
 
-DHT dht(4, DHT22);
+#if IOT_DHT_PIN >= 0
+DHT dht(IOT_DHT_PIN, DHT22);
+#endif
 WiFiClientSecure net;
 PubSubClient mqtt(net);
 const String base = String("iot/") + DEVICE_ID;
 struct Output { const char* name; int pin; bool activeLow; bool on; };
 // activeLow must match the actual module. All outputs default off on reboot.
-Output outputs[] = {{"led", 2, false, false}, {"buzzer", 25, false, false},
-                    {"relay", 26, true, false}, {"fan", 27, false, false}};
+Output outputs[] = {{"led", IOT_LED_PIN, IOT_LED_ACTIVE_LOW, false},
+                    {"buzzer", IOT_BUZZER_PIN, IOT_BUZZER_ACTIVE_LOW, false},
+                    {"relay", IOT_RELAY_PIN, IOT_RELAY_ACTIVE_LOW, false},
+                    {"fan", IOT_FAN_PIN, IOT_FAN_ACTIVE_LOW, false}};
 #ifdef WOL_MAC
 bool sendWol() {
   const uint8_t mac[6] = WOL_MAC;
@@ -28,7 +34,18 @@ bool sendWol() {
   return udp.endPacket() == 1;
 }
 #endif
-void apply(Output& o, bool on) { o.on = on; digitalWrite(o.pin, on != o.activeLow); }
+void apply(Output& o, bool on) {
+  if (o.pin < 0) return;
+  o.on = on; digitalWrite(o.pin, on != o.activeLow);
+}
+void outputsOff() { for (auto& o : outputs) if (o.pin >= 0 && o.on) apply(o, false); }
+void dropConnection() {
+  outputsOff();
+  // Close TCP first, so the broker emits the will rather than treating this
+  // as a graceful disconnect. If it cannot, backend heartbeat expiry applies.
+  net.stop();
+  mqtt.disconnect();
+}
 
 Preferences prefs;
 iot::Record records[iot::JOURNAL_CAPACITY]{};
@@ -83,12 +100,12 @@ void sendAck(const char* id, bool ok, const char* error = nullptr, int state = -
   serializeJson(doc, buf);
   // PubSubClient supports outbound QoS 0 only. The server may retry relay
   // setters in this same session and the durable record returns the ACK.
-  mqtt.publish((base + "/ack").c_str(), buf);
+  if (!mqtt.publish((base + "/ack").c_str(), buf)) dropConnection();
   sendImmediately = true;
 }
 
 iot::Outcome applyCommand(uint8_t target, bool state) {
-  if (target < 4) {
+  if (target < 4 && outputs[target].pin >= 0) {
     apply(outputs[target], state);
     return iot::Outcome::Applied;
   }
@@ -114,7 +131,7 @@ void onCommand(char* topic, byte* payload, unsigned int len) {
   if (!target) { sendAck(id, false, "unsupported"); return; }
   int index = -1;
   for (size_t i = 0; i < sizeof(outputs) / sizeof(outputs[0]); ++i)
-    if (strcmp(target, outputs[i].name) == 0) index = static_cast<int>(i);
+    if (outputs[i].pin >= 0 && strcmp(target, outputs[i].name) == 0) index = static_cast<int>(i);
 #ifdef WOL_MAC
   if (strcmp(target, "wake") == 0 && in["state"].as<bool>()) index = 4;
 #endif
@@ -135,48 +152,63 @@ void onCommand(char* topic, byte* payload, unsigned int len) {
   const auto result = iot::dispatch(records, iot::JOURNAL_CAPACITY, journalReady, record,
                                     now, persist, applyCommand, clockMs);
   sendAck(id, result.ok, result.error, result.state);
+  if (!journalReady) dropConnection();
 }
 
 void publishHealth() {
+#if IOT_DHT_PIN >= 0
   const float t = dht.readTemperature(), h = dht.readHumidity();
   const bool healthy = isfinite(t) && isfinite(h) && t >= -40 && t <= 80 && h >= 0 && h <= 100;
   sensorState = healthy ? "ok" : "error";
+#else
+  sensorState = "unknown";
+#endif
   JsonDocument status;
   status["online"] = true; status["protocolVersion"] = 2; status["bootId"] = sessionId;
   status["sensorState"] = sensorState;
   char sbuf[192]; serializeJson(status, sbuf);
-  mqtt.publish((base + "/status").c_str(), sbuf, true);
+  if (!mqtt.publish((base + "/status").c_str(), sbuf, true)) { dropConnection(); return; }
 
   JsonDocument doc;
   doc["protocolVersion"] = 2; doc["bootId"] = sessionId; doc["sensorState"] = sensorState;
+#if IOT_DHT_PIN >= 0
   if (healthy) { doc["temperature"] = t; doc["humidity"] = h; }
+#endif
   const int32_t rssi = WiFi.RSSI();
   if (rssi >= -150 && rssi <= 0) doc["rssi"] = rssi;
   // Always report commanded output state even when DHT22 fails; current
   // physical relay/toggle position cannot be independently sensed here.
-  for (auto& o : outputs) doc[o.name] = o.on;
+  if (journalReady) for (auto& o : outputs) if (o.pin >= 0) doc[o.name] = o.on;
 #ifdef WOL_MAC
-  doc["wake"] = true;  // capability only; never interpreted as current PC power
+  if (journalReady) doc["wake"] = true;  // capability only; never interpreted as current PC power
 #endif
   char buf[512];
   if (measureJson(doc) < sizeof buf) {
     serializeJson(doc, buf);
-    mqtt.publish((base + "/telemetry").c_str(), buf);
+    if (!mqtt.publish((base + "/telemetry").c_str(), buf)) dropConnection();
   }
 }
 
 void setup() {
-  for (auto& o : outputs) { apply(o, false); pinMode(o.pin, OUTPUT); apply(o, false); }
+  for (auto& o : outputs) {
+    if (o.pin < 0) continue;
+    // Set the OFF latch before enabling the output driver. Physical fail-safe
+    // still requires external circuitry during reset/brownout.
+    gpio_set_level(static_cast<gpio_num_t>(o.pin), o.activeLow);
+    pinMode(o.pin, OUTPUT); apply(o, false);
+  }
   Serial.begin(115200);
   journalReady = openJournal();
   if (!journalReady) Serial.println("Journal unavailable: commands disabled");
+#if IOT_DHT_PIN >= 0
   dht.begin();
+#endif
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   net.setCACert(CA_CERT);
   net.setHandshakeTimeout(10);
-  mqtt.setServer(MQTT_HOST, 8883);
+  mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setSocketTimeout(10);
   mqtt.setKeepAlive(30);
   protocolReady = String(DEVICE_ID) != "backend" && mqtt.setBufferSize(1024);
@@ -185,11 +217,18 @@ void setup() {
 void loop() {
   unsigned long now = millis();
   if (WiFi.status() != WL_CONNECTED) {
+    if (mqtt.connected()) dropConnection();
+    else outputsOff();
     if (now - lastWifi > 15000) { lastWifi = now; WiFi.reconnect(); }
     return;
   }
-  if (!protocolReady || clockMs() < iot::MIN_CLOCK_MS) return;
+  const uint64_t wallNow = clockMs();
+  if (!protocolReady || wallNow < iot::MIN_CLOCK_MS || (lastClock > wallNow && lastClock - wallNow > 1000)) {
+    if (mqtt.connected()) dropConnection(); else outputsOff();
+    return;
+  }
   if (!mqtt.connected()) {
+    outputsOff();
     if (now - lastTry < backoff) return;
     lastTry = now;
     makeSessionId();
@@ -208,7 +247,7 @@ void loop() {
       return;
     }
   }
-  mqtt.loop();
+  if (!mqtt.loop()) { dropConnection(); return; }
   // DHT22 takes at least 2 seconds between measurements; cap command-
   // triggered reports too (duplicates must not create a telemetry storm).
   if ((sendImmediately && now - lastSend >= 2000) || now - lastSend >= 5000) {

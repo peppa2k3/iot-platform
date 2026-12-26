@@ -8,6 +8,7 @@ const schema = new mongoose.Schema({
   openedAt: { type: Date, default: Date.now }, resolvedAt: Date, ackedBy: String,
 }, { versionKey: false });
 schema.index({ deviceId: 1, type: 1 }, { unique: true, partialFilterExpression: { open: true } });
+schema.index({resolvedAt:1},{expireAfterSeconds:config.RETENTION_DAYS*86400});
 export const Alert = mongoose.model('Alert', schema);
 
 const TEXT = { temp_high: 'Nhiệt độ cao', hum_high: 'Độ ẩm cao', offline: 'Mất kết nối' };
@@ -54,5 +55,17 @@ async function evaluate(d) {
 }
 export async function startAlerts() {
   await Alert.init();
-  bus.on('device', d => evaluate(d).catch(e => log.error({ err: e.message }, 'alert')));
+  // Coalesce device updates during a slow DB/notification operation. Keep only
+  // the latest bounded pending snapshot per device instead of launching
+  // unbounded async alert queries from the event emitter.
+  const pending=new Map();let running=false;
+  async function drain(){
+    if(running)return;running=true;
+    try{
+      while(pending.size){const [id,d]=pending.entries().next().value;pending.delete(id);
+        try{await evaluate(d);}catch(e){log.error({errorType:e.name},'alert');}}
+    }finally{running=false;}
+  }
+  bus.on('device',d=>{if(!pending.has(d._id)&&pending.size>=256)return;pending.set(d._id,d);void drain();});
+
 }

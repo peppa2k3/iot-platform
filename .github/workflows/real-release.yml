@@ -1,0 +1,108 @@
+name: Real IoT candidate (publish only)
+on:
+  push:
+    branches: [deploy/v1.3-real-device]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: real-iot-candidate
+  cancel-in-progress: true
+jobs:
+  release:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            web/package-lock.json
+      - run: npm --prefix backend ci
+      - run: npm --prefix backend test
+      - run: npm --prefix backend audit --audit-level=high
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+      - run: npm --prefix web audit --audit-level=high
+      - name: Test exact resource-bounded images and real-stack protocol
+        run: |
+          bash tests/integration/run-real.sh
+      - name: Publish exact tested application image, not demo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          USERNAME: ${{ github.actor }}
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$USERNAME" --password-stdin
+          unset GH_TOKEN
+          REF="ghcr.io/peppa2k3/iot-platform:${GITHUB_SHA}"
+          docker tag iot-real-app:test "$REF"
+          set -o pipefail
+          docker push "$REF" | tee "$RUNNER_TEMP/iot-real-push.log"
+          docker logout ghcr.io
+          # RepoDigests[0] may not be the published OCI index on containerd.
+          # Resolve the exact push result at the public registry independently.
+          python3 - <<'PY'
+          import hashlib, json, os, re, time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          repo = "peppa2k3/iot-platform"
+          tag = os.environ["GITHUB_SHA"]
+          log = (Path(os.environ["RUNNER_TEMP"]) / "iot-real-push.log").read_text()
+          hits = re.findall(r"^" + re.escape(tag) + r": digest: (sha256:[a-f0-9]{64}) size: [0-9]+$", log, re.M)
+          if len(hits) != 1:
+              raise RuntimeError("Could not identify the exact pushed digest")
+          digest = hits[0]
+          base = "https://ghcr.io/v2/" + repo
+          accept = ",".join(["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
+                             "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"])
+          def verify():
+              with urlopen("https://ghcr.io/token?service=ghcr.io&scope=repository:" + repo + ":pull", timeout=20) as r:
+                  # This is an anonymous pull token for a public package, never print it.
+                  token = json.load(r)["token"]
+              def fetch(path, expected, manifest=False):
+                  req = Request(base + path, headers={"Authorization": "Bearer " + token, "Accept": accept})
+                  with urlopen(req, timeout=20) as r:
+                      raw = r.read(2 * 1024 * 1024 + 1)
+                      if r.status != 200 or len(raw) > 2 * 1024 * 1024:
+                          raise RuntimeError("Unexpected registry response")
+                      if manifest and r.headers.get("Docker-Content-Digest") != expected:
+                          raise RuntimeError("Registry manifest header mismatch")
+                  if "sha256:" + hashlib.sha256(raw).hexdigest() != expected:
+                      raise RuntimeError("Registry digest mismatch")
+                  return json.loads(raw)
+              fetch("/manifests/" + tag, digest, True)
+              m = fetch("/manifests/" + digest, digest, True)
+              if "manifests" in m:
+                  candidates = [x for x in m["manifests"] if x.get("platform", {}).get("os") == "linux"
+                                and x.get("platform", {}).get("architecture") == "amd64"]
+                  if len(candidates) != 1:
+                      raise RuntimeError("Expected exactly one linux/amd64 image")
+                  child = candidates[0]["digest"]
+                  m = fetch("/manifests/" + child, child, True)
+              cfg = fetch("/blobs/" + m["config"]["digest"], m["config"]["digest"])
+              labels = cfg["config"]["Labels"]
+              if (cfg["os"], cfg["architecture"], cfg["config"]["User"],
+                  labels.get("org.opencontainers.image.revision"),
+                  labels.get("org.opencontainers.image.source")) != (
+                  "linux", "amd64", "1000:1000", tag, "https://github.com/" + repo):
+                  raise RuntimeError("Published image does not match the tested source/platform contract")
+          for attempt in range(3):
+              try:
+                  verify()
+                  break
+              except Exception:
+                  if attempt == 2:
+                      raise RuntimeError("Public registry digest verification failed") from None
+                  time.sleep(4)
+          ref = "ghcr.io/" + repo + "@" + digest
+          print("::notice::Published immutable image " + ref)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write("Tested and independently verified public image: " + ref + "\n")
+          PY

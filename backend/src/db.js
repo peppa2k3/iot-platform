@@ -19,7 +19,7 @@ export async function connectDb() {
   const uri = config.MONGO_URL ?? `mongodb://${config.MONGO_HOST}:${config.MONGO_PORT}/${config.MONGO_DB}`;
   const auth = config.MONGO_URL ? {} : {user:config.MONGO_USER,pass:config.MONGO_PASSWORD,authSource:config.MONGO_DB};
   for (let delay = 1000; ; delay = Math.min(delay * 2, 30000)) {
-    try { return await mongoose.connect(uri, { ...auth, serverSelectionTimeoutMS: 5000, socketTimeoutMS: 20000 }); }
+    try { return await mongoose.connect(uri, { ...auth, maxPoolSize:10,minPoolSize:0,waitQueueTimeoutMS:5000,serverSelectionTimeoutMS: 5000, socketTimeoutMS: 20000 }); }
     catch (err) { log.warn({ errorType: err.name, delay }, 'mongo retry'); await new Promise(r => setTimeout(r, delay)); }
   }
 }

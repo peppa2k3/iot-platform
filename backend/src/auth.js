@@ -10,7 +10,7 @@ import { log, bus } from './core.js';
 export const ROLES = {
   viewer: ['device:read'],
   operator: ['device:read', 'device:command'],
-  admin: ['device:read', 'device:command', 'device:manage', 'pc:control', 'user:manage'],
+  admin: ['device:read', 'device:command', 'device:manage', ...(config.PC_CONTROL_ENABLED&&!config.REAL_DEPLOYMENT?['pc:control']:[]), 'user:manage'],
 };
 const User = mongoose.model('User', new mongoose.Schema({
   username: { type: String, unique: true }, passwordHash: String, role: String,
@@ -19,7 +19,7 @@ const User = mongoose.model('User', new mongoose.Schema({
 
 const username = z.string().regex(/^[a-z0-9._-]{3,32}$/);
 const bcryptInput = z.string().max(72).refine(s=>Buffer.byteLength(s,'utf8')<=72, 'Password too long');
-const password = z.string().min(10).pipe(bcryptInput);
+const password = z.string().min(config.REAL_DEPLOYMENT?16:10).pipe(bcryptInput);
 const role = z.enum(['viewer', 'operator', 'admin']);
 const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
 const fail = (res, status, error) => res.status(status).json({ error });
@@ -50,6 +50,7 @@ export const authenticate = wrap(async (req, res, next) => {
 });
 export const allow = perm => (req, res, next) => ROLES[req.user.role]?.includes(perm) ? next() : fail(res, 403, 'forbidden');
 
+let loginActive=0,loginWindow=Date.now(),loginBudget=0;
 const attempts = new Map();
 setInterval(() => attempts.clear(), 15 * 60000).unref();
 
@@ -64,6 +65,10 @@ export function authRoutes() {
     const n = (attempts.get(req.ip) ?? 0) + 1;
     attempts.set(req.ip, n);
     if (n > 10) return fail(res, 429, 'too_many_attempts');
+    if(Date.now()-loginWindow>=60000){loginWindow=Date.now();loginBudget=0;}
+    if(loginActive>=2||loginBudget>=30)return fail(res,429,'too_many_attempts');
+    loginActive++;loginBudget++;
+    try {
     const body = z.object({ username, password: bcryptInput }).strict().parse(req.body);
     const u = await User.findOne({ username: body.username }).lean();
     const ok = await bcrypt.compare(body.password, u?.passwordHash ?? dummy);
@@ -71,6 +76,7 @@ export function authRoutes() {
     attempts.delete(req.ip);
     const token = jwt.sign({ v: u.tokenVersion }, config.JWT_SECRET, { subject: String(u._id), expiresIn: '8h' });
     res.cookie('token', token, { ...cookie, maxAge: 8 * 3600000 }).json(profile(u));
+    } finally {loginActive--;}
   }));
   r.post('/auth/logout', (_req, res) => res.clearCookie('token', cookie).status(204).end());
   r.get('/auth/me', authenticate, (req, res) => res.json(profile(req.user)));

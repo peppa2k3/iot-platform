@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 · Ứng viên vận hành ESP32 thật
+
+- Image app duy nhất chứa Vite bundle + API Node, không có máy chủ demo. Đăng nhập tài khoản thật, phiên cookie HTTPS/Origin, PC/WoL không được bật trong chế độ vận hành.
+- MongoDB riêng với tài khoản ứng dụng readWrite; TLS MQTT dùng CA riêng, credential từng thiết bị, provisioning admin cục bộ. Không publish Mongo/1883/API.
+- Hồ sơ thiết bị mặc định chỉ giám sát; GPIO phải opt-in, pin và polarity được kiểm tra, tắt đầu ra khi nhận biết mất kết nối hoặc journal/clock lỗi. Không tự phục hồi ON.
+- Kiểm thử stack giới hạn 768 MiB / 450m CPU với Mongo/MQTT thật, HTTPS, Playwright, ESP giả lập và bài kiểm tra sao lưu/phục hồi. Không tuyên bố đã flash phần cứng.
+- Deployment thật cần hạ tầng đủ tài nguyên, admin migration khỏi demo và phê duyệt ingress MQTT; workflow build chỉ phát hành image digest, không tự deploy. Xem docs/REAL-DEVICE-DEPLOY.md và firmware/README.md.
+
 ## 1.2.0 · Dashboard vận hành
 
 - Thẻ tổng quan cho phép lọc nhanh thiết bị online, offline và lỗi cảm biến; lọc theo khu vực hoặc tìm tiếng Việt không dấu.

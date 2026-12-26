@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# Intentionally refuse running over an existing local stack/config.
+if [[ -e .env || -e mosquitto/config/passwd || -d mosquitto/certs ]]; then
+  echo "Integration requires a clean disposable checkout" >&2
+  exit 1
+fi
+export COMPOSE_PROJECT_NAME="iotci-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$$"
+export TRAEFIK_NETWORK="$COMPOSE_PROJECT_NAME-proxy"
+export COMPOSE_FILE="$PWD/docker-compose.yml:$PWD/tests/integration/compose.real.yml"
+export TEST_API_URL="https://localhost:18443"
+export TEST_MQTT_URL="mqtts://localhost:18883"
+export TEST_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+export TEST_VIEWER_PASSWORD="$(openssl rand -hex 24)"
+export TEST_DEVICE_PASSWORD="$(openssl rand -hex 24)"
+export TEST_DEVICE2_PASSWORD="$(openssl rand -hex 24)"
+umask 077
+cat > .env <<ENV
+DOMAIN=ci.example.invalid
+TRAEFIK_NETWORK=$TRAEFIK_NETWORK
+TRAEFIK_ENTRYPOINT=websecure
+TRAEFIK_CERTRESOLVER=ci
+MONGO_PASSWORD=$(openssl rand -hex 24)
+MONGO_APP_PASSWORD=$(openssl rand -hex 24)
+MQTT_PASSWORD=$(openssl rand -hex 24)
+MQTT_HOST=localhost
+MQTT_BIND_ADDRESS=127.0.0.1
+MQTT_PORT=18883
+JWT_SECRET=$(openssl rand -hex 32)
+ADMIN_USER=iot-admin
+ADMIN_PASSWORD=$TEST_ADMIN_PASSWORD
+COOKIE_SECURE=true
+OFFLINE_AFTER_SEC=10
+RETENTION_DAYS=1
+LOG_LEVEL=warn
+ENV
+cleanup() {
+  code=$?
+  trap - EXIT
+  [[ -z "${proxy_pid:-}" ]] || kill "$proxy_pid" 2>/dev/null || true
+  [[ -z "${tlsdir:-}" ]] || rm -r -- "$tlsdir"
+  docker compose ps || true
+  docker compose down -v --remove-orphans || true
+  docker network rm "$TRAEFIK_NETWORK" >/dev/null 2>&1 || true
+  # Leave config in place for local manual diagnosis. On GitHub-hosted runners
+  # the entire disposable checkout is destroyed after the job.
+  exit "$code"
+}
+trap cleanup EXIT
+docker network create "$TRAEFIK_NETWORK" >/dev/null
+# Test exact reviewed production broker/ACL/init material, without writing /etc
+# or invoking an admin command on the runner. Fixtures keep a localhost CA.
+python3 - <<'PYFIXTURE'
+from pathlib import Path
+from scripts import provision_real_iot as real
+Path("mosquitto/config/mosquitto.conf").write_bytes(real.CONFIG)
+Path("mosquitto/config/acl").write_bytes(real.ACL)
+Path("mongo/init/01-app-user.js").write_bytes(real.MONGO_INIT)
+PYFIXTURE
+./scripts/init-mqtt.sh
+# Re-running must preserve already-enrolled credentials and the same CA/cert.
+certs_before="$(sha256sum mosquitto/certs/*.crt)"
+./scripts/init-mqtt.sh
+[[ "$(sha256sum mosquitto/certs/*.crt)" == "$certs_before" ]]
+revision="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+docker build -f Dockerfile.real --label org.opencontainers.image.source=https://github.com/peppa2k3/iot-platform --label "org.opencontainers.image.revision=$revision" -t iot-real-app:test .
+docker compose up -d --no-build --wait --wait-timeout 420
+tlsdir=$(mktemp -d)
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$tlsdir/key.pem" -out "$tlsdir/cert.pem" 2>/dev/null
+export NODE_EXTRA_CA_CERTS="$tlsdir/cert.pem"
+node tests/integration/tls-proxy.mjs "$tlsdir/key.pem" "$tlsdir/cert.pem" &
+proxy_pid=$!
+for _ in {1..30}; do curl -fsS --cacert "$tlsdir/cert.pem" "$TEST_API_URL/api/health" >/dev/null 2>&1 && break; sleep 1; done
+curl -fsS --cacert "$tlsdir/cert.pem" "$TEST_API_URL/api/health" >/dev/null
+# Credentials are ephemeral; ensure no shell tracing is enabled.
+printf "%s\n" "$TEST_DEVICE_PASSWORD" | ./scripts/add-device.sh esp-ci-01 --password-stdin
+export TEST_REAL=1 TEST_ADMIN_USER=iot-admin
+export CHROMIUM_PATH="$(command -v google-chrome-stable || command -v google-chrome || true)"
+if [[ -z "$CHROMIUM_PATH" ]]; then
+  (cd web && npx playwright install --with-deps chromium)
+fi
+node tests/integration/browser-real.mjs
+node tests/integration/scenario.mjs
+# Database backup/restore drill in the disposable DB container, never production.
+docker compose exec -T mongo sh -ec '
+  umask 077
+  mongodump --quiet --username iot --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --db iot --archive=/tmp/ci-backup.archive
+  mongorestore --quiet --username iot --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive=/tmp/ci-backup.archive --nsFrom="iot.*" --nsTo="iot_ci_restored.*"
+  mongosh --quiet --username iot --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "const original=db.getSiblingDB(\"iot\"); const restored=db.getSiblingDB(\"iot_ci_restored\"); for(const name of [\"users\",\"devices\",\"telemetries\",\"commands\"]) {const n=original.getCollection(name).countDocuments(); if(!n||n!==restored.getCollection(name).countDocuments()) quit(1); } print(\"PASS: backup restored users, devices, telemetry and commands\")"
+  rm /tmp/ci-backup.archive
+'
+# Report runtime measurements without exporting configuration/secrets.
+docker stats --no-stream --format "{{.Name}}: CPU={{.CPUPerc}} RAM={{.MemUsage}}" $(docker compose ps -q)
+for service in mongo mosquitto api; do
+  id=$(docker compose ps -q "$service")
+  docker inspect --format '{{.Name}} OOM={{.State.OOMKilled}} restarts={{.RestartCount}} mem={{.HostConfig.Memory}} cpu={{.HostConfig.NanoCpus}}' "$id"
+  [[ "$(docker inspect --format '{{.State.OOMKilled}}:{{.RestartCount}}' "$id")" = false:0 ]]
+  case "$service" in
+    mongo) expected=536870912:150000000 ;;
+    mosquitto) expected=67108864:100000000 ;;
+    api) expected=201326592:200000000 ;;
+  esac
+  [[ "$(docker inspect --format '{{.HostConfig.Memory}}:{{.HostConfig.NanoCpus}}' "$id")" = "$expected" ]]
+done
+[[ -z "$(docker compose port mongo 27017 2>/dev/null || true)" ]]
+[[ -z "$(docker compose port api 3000 2>/dev/null || true)" ]]
+[[ -z "$(docker compose port mosquitto 1883 2>/dev/null || true)" ]]
+docker image inspect iot-real-app:test --format '{{.Id}}'

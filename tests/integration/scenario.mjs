@@ -13,7 +13,8 @@ const id = 'esp-ci-01';
 const topic = `iot/${id}`;
 const deviceUrl = `/api/devices/${id}`;
 const env = process.env;
-assert.equal(root, 'http://127.0.0.1:18080');
+const real = env.TEST_REAL === '1';
+assert.equal(root, real ? 'https://localhost:18443' : 'http://127.0.0.1:18080');
 assert.equal(env.TEST_MQTT_URL, 'mqtts://localhost:18883');
 assert.match(env.COMPOSE_PROJECT_NAME, /^iotci-[a-z0-9-]+$/);
 for (const k of ['TEST_ADMIN_PASSWORD', 'TEST_VIEWER_PASSWORD', 'TEST_DEVICE_PASSWORD', 'TEST_DEVICE2_PASSWORD']) {
@@ -24,10 +25,12 @@ const opts = { ca, rejectUnauthorized: true, clean: true, reconnectPeriod: 0, co
 async function api(path, { cookie, method = 'GET', body, expected = 200 } = {}) {
   const r = await fetch(root + path, { method, headers: {
     ...(cookie ? { cookie } : {}),
-    ...(method !== 'GET' ? { 'content-type': 'application/json' } : {}),
+    ...(method !== 'GET' ? { 'content-type': 'application/json', ...(real ? { origin: root } : {}) } : {}),
   }, ...(method !== 'GET' ? { body: JSON.stringify(body ?? {}) } : {}), signal: AbortSignal.timeout(15000) });
   assert.equal(r.status, expected, `${method} ${path} returned ${r.status}`);
-  return { cookie: r.headers.get('set-cookie')?.split(';')[0], data: r.status === 204 ? undefined : await r.json().catch(() => undefined) };
+  const setCookie = r.headers.get('set-cookie');
+  if (real && setCookie) assert.match(setCookie, /; Secure(?:;|$)/i);
+  return { cookie: setCookie?.split(';')[0], data: r.status === 204 ? undefined : await r.json().catch(() => undefined) };
 }
 async function eventually(fn, label, ms = 20000) {
   const end = Date.now() + ms;
@@ -116,7 +119,14 @@ try {
   assert.match(await home.text(), /id="root"/);
   await api('/api/health');
   await api('/api/devices', { expected: 401 });
-  admin = await login('admin', env.TEST_ADMIN_PASSWORD);
+  admin = await login(env.TEST_ADMIN_USER ?? 'admin', env.TEST_ADMIN_PASSWORD);
+  if (real) {
+    const denied = await fetch(root + '/api/auth/logout', {method:'POST',headers:{cookie:admin,origin:'https://invalid-ci.example','content-type':'application/json'},body:'{}'});
+    assert.equal(denied.status,403);
+    for(const target of ['wake','lock']) await api(deviceUrl+'/commands',{cookie:admin,method:'POST',expected:403,body:{target,state:true}});
+    await assert.rejects(mqtt.connectAsync(env.TEST_MQTT_URL,{...opts,username:id,password:env.TEST_DEVICE2_PASSWORD}));
+    await assert.rejects(mqtt.connectAsync(env.TEST_MQTT_URL,{...opts,ca:undefined,username:id,password:env.TEST_DEVICE_PASSWORD}));
+  }
   await api('/api/users', { cookie: admin, method: 'POST', expected: 201, body: {
     username: 'viewer-ci', password: env.TEST_VIEWER_PASSWORD, role: 'viewer',
   } });
@@ -278,11 +288,14 @@ try {
   await eventually(async () => {
     try { return (await fetch(root + '/api/health', { signal: AbortSignal.timeout(3000) })).ok; } catch { return false; }
   }, 'API healthy after restart', 45000);
-  const response = await fetch(root + deviceUrl + '/commands', { method: 'POST', headers: { cookie: admin, 'content-type': 'application/json' },
+  const response = await fetch(root + deviceUrl + '/commands', { method: 'POST', headers: { cookie: admin, 'content-type': 'application/json', ...(real ? { origin:root } : {}) },
     body: JSON.stringify({ target: 'led', state: false }), signal: AbortSignal.timeout(5000) });
   assert.ok([409, 503].includes(response.status), 'retained online client may not receive new commands without fresh heartbeat');
   await eventually(async () => (await device()).online === false, 'retained online expires', 25000);
   assert.equal((await device()).lastSeen, lastSeen, 'retained packet must not refresh lastSeen');
+  assert.ok((await history()).some(r=>r._id===rows[0]._id),'telemetry survives API restart');
+  assert.equal((await device()).name,'CI fixture','device metadata survives API restart');
+  if(real) await api(deviceUrl+'/commands',{cookie:admin,method:'POST',expected:400,body:{target:'invalid',state:true}});
   await status(); await sample();
   await eventually(async () => { const d = await device(); return d?.online && d.sensorState === 'ok'; }, 'fresh link report after API restart');
   console.log('PASS: bounded audit, API/broker reconnect state, retained status cannot resurrect offline device');

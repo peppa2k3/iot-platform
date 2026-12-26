@@ -1,0 +1,39 @@
+# Only for the disposable runner, not the production stack.
+services:
+  mongo:
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--maxConns", "32"]
+    mem_limit: 512m
+    cpus: 0.15
+    pids_limit: 256
+    security_opt: [no-new-privileges:true]
+  mosquitto:
+    mem_limit: 64m
+    cpus: 0.10
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    ports: !override ['127.0.0.1:18883:8883']
+  api:
+    image: iot-real-app:test
+    mem_limit: 192m
+    cpus: 0.20
+    pids_limit: 128
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    ports: !override ['127.0.0.1:18080:8080']
+    healthcheck:
+      test: ['CMD','wget','-qO-','http://127.0.0.1:8080/health']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    environment:
+      PORT: '8080'
+      SITE_ORIGIN: https://localhost:18443
+      REAL_DEPLOYMENT: 'true'
+      COOKIE_SECURE: 'true'
+      PC_CONTROL_ENABLED: 'false'
+      DEVICE_IDS: 'esp-ci-01,esp-ci-02,esp-ci-isolation'
+  web:
+    profiles: ['unused-real-ci-web']
