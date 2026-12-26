@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 // No DB, broker, or device. Populate config only for importing the model.
 Object.assign(process.env,{MONGO_URL:'mongodb://unopened.invalid/test',JWT_SECRET:'fixture-not-used-by-tests'.repeat(2),MQTT_URL:'mqtt://unopened.invalid',MQTT_PASSWORD:'unused-fixture'});
-const {nextStep,envelope,publicCommand,ACK_TIMEOUT_MS,MAX_ATTEMPTS,COMMAND_TTL_MS}=await import('../src/commands.js');
+const {ackOutcome,nextStep,envelope,publicCommand,ACK_TIMEOUT_MS,MAX_ATTEMPTS,COMMAND_TTL_MS}=await import('../src/commands.js');
 const now=Date.now(),epoch='current';
 const c={_id:randomUUID(),bootId:randomUUID(),brokerEpoch:epoch,target:'led',state:true,createdAt:new Date(now),sentAt:new Date(now),expiresAt:new Date(now+COMMAND_TTL_MS),attempts:1};
 test('all retries keep identical immutable wire id/session/expiry',()=>{
@@ -28,4 +28,11 @@ test('single-shot tasks lock target until expiry and never get automatic applica
     assert.equal(nextStep({...c,target},now+ACK_TIMEOUT_MS,true,epoch),'wait');
     assert.equal(nextStep({...c,target},now+COMMAND_TTL_MS,false,null),'timeout');
   }
+});
+
+test('distinguishes physical state mismatch, unknown journal outcome and confirmed action',()=>{
+  assert.deepEqual(ackOutcome(c,{ok:true,state:true}),{status:'acked'});
+  assert.deepEqual(ackOutcome(c,{ok:true}),{status:'failed',error:'state_mismatch'});
+  assert.deepEqual(ackOutcome(c,{ok:false,error:'outcome_unknown'}),{status:'interrupted',error:'outcome_unknown'});
+  assert.deepEqual(ackOutcome({...c,target:'wake'},{ok:true}),{status:'acked'});
 });

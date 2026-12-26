@@ -19,7 +19,7 @@ class Stream extends EventTarget {
   close = vi.fn();
 }
 const sample = (i, id='room-a') => ({ _id: String(i), deviceId:id, ts:new Date(1700000000000+i*1000).toISOString(), temperature:20+i, humidity:40 });
-const device = { _id:'room-a', name:'Phòng A', protocolVersion:2, controlReady:true, online:true, sensorState:'ok', lastSeen:'2026-12-26T00:00:00Z', telemetry:{temperature:21,humidity:40,led:false} };
+const device = { _id:'room-a', name:'Phòng A', protocolVersion:2, controlReady:true, sensorReady:true, online:true, sensorState:'ok', lastSeen:'2026-12-26T00:00:00Z', telemetry:{temperature:21,humidity:40,led:false} };
 const user = {username:'tester',role:'operator', permissions:['device:read','device:command']};
 const response = (body, status=200) => ({ok:status<400,status,json:async()=>body});
 let requests, lists, history, commandList, auth;
@@ -130,4 +130,13 @@ it('fresh heartbeat alone cannot enable controls when actuator state is stale', 
   act(()=>Stream.latest.emit('message',{...device,controlReady:false}));
   expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(true);
   expect(screen.getByText(/Chưa xác nhận trạng thái đầu ra/)).toBeTruthy();
+});
+
+it('does not show a previous temperature as current when only a heartbeat is fresh', async()=>{
+  render(<App me={user} onLogout={vi.fn()}/>);
+  act(()=>Stream.latest.open());
+  await screen.findByText('21.0°C');
+  act(()=>Stream.latest.emit('message',{...device,sensorReady:false}));
+  expect(screen.queryByText('21.0°C')).toBeNull();
+  expect(screen.getByText('Chưa có dữ liệu cảm biến trực tiếp')).toBeTruthy();
 });

@@ -157,44 +157,65 @@ def prepare_certs(host):
 PASSWD_HELPER = r"""
 set -eu
 umask 077
-cd /conf
+cd /conf || exit 50
 mode=$1
 username=$2
 if [ -L passwd ] || { [ -e passwd ] && [ ! -f passwd ]; }; then
-  echo "Unsafe password file" >&2
-  exit 1
+  exit 51
 fi
 if [ -f passwd ]; then
   if [ "$mode" = init ]; then
-    [ "$(grep -c '^backend:' passwd)" = 1 ] || exit 1
-    chown 1883:1883 passwd
-    chmod 600 passwd
+    [ "$(grep -c '^backend:' passwd)" = 1 ] || exit 52
+    chown 1883:1883 passwd && chmod 600 passwd || exit 53
     exit 0
   fi
   # Username is validated by the host and cannot contain regex wildcards.
   if grep -q "^$username:" passwd; then exit 3; fi
 elif [ "$mode" != init ]; then
-  exit 1
+  exit 54
 fi
-tmp=$(mktemp /conf/.passwd.XXXXXX)
-trap 'rm -f "$tmp" "$tmp".backup*' EXIT
+
+# mosquitto_passwd's prompt mode manipulates terminal flags and may fail on a
+# pipe. Its supported -U mode converts a plaintext password file into hashes.
+# Use it only on a SINGLE new credential in private container tmpfs; never on
+# the existing hash file. Neither password argv nor container logs are used.
+scratch=$(mktemp -d /dev/shm/iot-passwd.XXXXXX) || exit 56
+tmp=''
+trap 'rm -rf "$scratch"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
+IFS= read -r secret || exit 55
+printf '%s:%s\n' "$username" "$secret" >"$scratch/new" || exit 56
+mosquitto_passwd -H sha512-pbkdf2 -U "$scratch/new" >/dev/null 2>&1 || exit 57
+# Some versions may fail to replace the file despite returning zero.
+# Accept exactly a generated PBKDF2 hash record, never the input plaintext.
+[ "$(wc -l <"$scratch/new" | tr -d '[:space:]')" = 1 ] || exit 58
+IFS= read -r record <"$scratch/new" || exit 58
+[ "$record" != "$username:$secret" ] || exit 58
+unset secret
+case "$record" in
+  "$username:"'$7$'*) ;;
+  *) exit 58 ;;
+esac
+# Passwords cannot be printed; only this verified hash is copied into config.
+grep -Eq "^$username:"'\$7\$[0-9]+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$' "$scratch/new" || exit 58
+tmp=$(mktemp /conf/.passwd.XXXXXX) || exit 59
 if [ -f passwd ]; then
-  cat passwd >"$tmp"
-  mosquitto_passwd "$tmp" "$username"
-else
-  mosquitto_passwd -c "$tmp" "$username"
+  cat passwd >"$tmp" || exit 59
+  if [ -s passwd ] && [ "$(tail -c 1 passwd | od -An -tu1 | tr -d '[:space:]')" != 10 ]; then
+    printf '\n' >>"$tmp" || exit 59
+  fi
 fi
-chown 1883:1883 "$tmp"
-chmod 600 "$tmp"
-# Broker has the directory bound read-only (not the passwd inode), so atomic replacement
-# is visible to the broker on SIGHUP.
-mv -f "$tmp" /conf/passwd
+cat "$scratch/new" >>"$tmp" || exit 59
+chown 1883:1883 "$tmp" && chmod 600 "$tmp" || exit 59
+# Broker watches the directory, not a single inode, so atomic replacement
+# is visible on SIGHUP.
+mv -f "$tmp" /conf/passwd || exit 59
+tmp=''
 """
 
 
-def docker_helper(image, mounts, shell, *args, data=None):
-    cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--user", "0:0",
-           "--entrypoint", "sh"]
+def docker_helper(image, phase, mounts, shell, *args, data=None):
+    cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--log-driver", "none",
+           "--user", "0:0", "--entrypoint", "sh"]
     for host, target in mounts:
         cmd += ["--mount", f"type=bind,source={host},target={target}"]
     try:
@@ -202,26 +223,58 @@ def docker_helper(image, mounts, shell, *args, data=None):
                            input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            cwd=ROOT)
     except OSError:
-        raise ProvisionError("Cannot start Mosquitto provisioning helper") from None
-    if p.returncode == 3:
+        raise ProvisionError(f"{phase}: cannot start Docker helper") from None
+    if p.returncode == 3 and phase == "Password file":
         raise ProvisionError("Device already exists; no password was changed")
+    diagnostics = {
+        41: "cannot set broker key ownership", 42: "cannot set broker key permissions",
+        50: "cannot access config directory", 51: "unsafe password file",
+        52: "expected existing backend credential missing/duplicated",
+        53: "cannot protect existing credential permissions", 54: "password file missing; run init first",
+        55: "credential input unavailable", 56: "cannot create private tmpfs scratch file",
+        57: "mosquitto_passwd failed to hash a new credential", 58: "credential hash output validation failed",
+        59: "cannot stage or atomically install password file",
+        126: "container helper shell not executable", 127: "container helper shell missing",
+    }
     if p.returncode:
-        raise ProvisionError("Mosquitto provisioning helper failed; check Docker and file permissions")
+        reason = diagnostics.get(p.returncode, "container failed")
+        if p.returncode == 125:
+            # Classify Docker CLI errors without displaying stdout/stderr, which
+            # might contain secrets with an unexpected helper/image version.
+            stderr = p.stderr.lower()
+            if b"toomanyrequests" in stderr or b"rate limit" in stderr:
+                reason = "image registry rate limited"
+            elif b"pull access denied" in stderr or b"unauthorized" in stderr:
+                reason = "image pull access denied"
+            elif b"mount" in stderr or b"bind source" in stderr:
+                reason = "Docker bind mount failed"
+            elif b"permission denied" in stderr or b"docker daemon" in stderr:
+                reason = "Docker daemon unavailable or permission denied"
+            else:
+                reason = "Docker failed to create/run the helper"
+        raise ProvisionError(f"{phase}: {reason} (exit {p.returncode})")
 
 
 def install_password(image, mode, username, password):
     safe_dir(CONF)
-    if (CONF / "passwd").is_symlink():
+    passwd = CONF / "passwd"
+    if passwd.is_symlink():
         raise ProvisionError("Password file is a symbolic link")
-    payload = (password + "\n" + password + "\n").encode("ascii")
-    docker_helper(image, [(CONF, "/conf")], PASSWD_HELPER, mode, username, data=payload)
+    # -U uses colon-separated, trim-aware plaintext parsing; reject
+    # ambiguous NEW passwords but preserve already-created credentials.
+    if mode != "init" or not passwd.exists():
+        if ":" in password or password != password.strip():
+            raise ProvisionError("New MQTT passwords must not contain colon or surrounding spaces")
+    payload = (password + "\n").encode("ascii")
+    docker_helper(image, "Password file", [(CONF, "/conf")], PASSWD_HELPER,
+                  mode, username, data=payload)
 
 
 def init(image, host, password):
     prepare_certs(host)
     # Single-file bind: CA private signing key is NEVER mounted into the helper/broker.
-    docker_helper(image, [(CERTS / "server.key", "/key")],
-                  "set -eu; chown 1883:1883 /key; chmod 600 /key")
+    docker_helper(image, "TLS broker key", [(CERTS / "server.key", "/key")],
+                  "set -eu; chown 1883:1883 /key || exit 41; chmod 600 /key || exit 42")
     install_password(image, "init", "backend", password)
     print("MQTT TLS and backend credentials ready (existing material preserved).")
 

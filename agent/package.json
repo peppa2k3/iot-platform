@@ -11,5 +11,8 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "devDependencies": {
+    "mqtt-packet": "9.0.2"
   }
 }

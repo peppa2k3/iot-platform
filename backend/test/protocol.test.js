@@ -54,3 +54,11 @@ test('DB snapshots from previous backend sessions or future clocks do not show o
   assert.equal(publicDevice({...live,reportEpoch:null},epoch,now,ms).controlReady,false);
   for(const d of [null,'invalid',new Date(now+1)]) assert.equal(isFresh(d,now,ms),false);
 });
+
+test('healthy last-known reading is not presented as fresh after only a heartbeat or reconnect',()=>{
+  const d={...live,sensorState:'ok',lastTelemetryAt:new Date(now),telemetry:{temperature:0,humidity:0}};
+  assert.equal(publicDevice(d,epoch,now,ms).sensorReady,true);
+  assert.equal(publicDevice({...d,lastTelemetryAt:new Date(now-ms)},epoch,now,ms).sensorReady,false);
+  assert.equal(publicDevice({...d,sensorState:'error'},epoch,now,ms).sensorReady,false);
+  assert.equal(publicDevice(d,'replacement',now,ms).sensorReady,false);
+});

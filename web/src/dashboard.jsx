@@ -5,7 +5,7 @@ import { chartPoints, mergeCommands, mergeHistory, HISTORY_LIMIT } from './live.
 
 const ERR = { device_offline: 'Thiết bị đang mất kết nối', command_pending: 'Lệnh trước chưa xong',
   mqtt_unavailable: 'Máy chủ MQTT gián đoạn', unsupported: 'Chức năng chưa được thiết bị báo hỗ trợ',
-  forbidden: 'Bạn không có quyền thực hiện', upgrade_required: 'Thiết bị cần nâng cấp' };
+  forbidden: 'Bạn không có quyền thực hiện', upgrade_required: 'Thiết bị cần nâng cấp', state_unknown: 'Chưa xác nhận trạng thái đầu ra' };
 const STATUS = { pending: 'Đang chờ xác nhận', acked: 'Thiết bị xác nhận thành công', failed: 'Thiết bị báo lỗi',
   timeout: 'Hết thời gian chờ — chưa rõ kết quả', expired: 'Lệnh hết hạn — chưa rõ kết quả',
   interrupted: 'Kết nối gián đoạn — chưa rõ kết quả' };
@@ -172,7 +172,7 @@ function Controls({ d, events = emptyRows, epoch, live, can, pc }) {
 
 function Sensor({ d, incoming, epoch, live }) {
   const h = useHistory(d._id, incoming, epoch);
-  const fresh = live && d.online && d.sensorState === 'ok';
+  const fresh = live && d.online && d.sensorState === 'ok' && d.sensorReady === true;
   const value = (name, digits) => fresh && Number.isFinite(d.telemetry?.[name]) ? d.telemetry[name].toFixed(digits) : '–';
   const line = chartPoints(h.rows, 'temperature');
   return <>

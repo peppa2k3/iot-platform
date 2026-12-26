@@ -4,7 +4,7 @@ x-common: &common
 services:
   mongo:
     <<: *common
-    image: mongo:7
+    image: mongo:7@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
     environment:
       MONGO_INITDB_ROOT_USERNAME: iot
       MONGO_INITDB_ROOT_PASSWORD: "${MONGO_PASSWORD:?}"
@@ -16,7 +16,7 @@ services:
     healthcheck: { test: ["CMD","mongosh","--quiet","--eval","db.adminCommand('ping')"], interval: 15s, timeout: 10s, retries: 10 }
   mosquitto:
     <<: *common
-    image: eclipse-mosquitto:2
+    image: eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
     user: "1883:1883"
     entrypoint: ["/usr/sbin/mosquitto"]
     command: ["-c", "/mosquitto/config/mosquitto.conf"]

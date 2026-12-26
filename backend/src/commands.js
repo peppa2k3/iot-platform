@@ -59,14 +59,19 @@ export async function sendCommand(client,deviceId,body,user) {
   return publicCommand(c);
 }
 
+export function ackOutcome(c,ack) {
+  if (!ack.ok) return {status:ack.error==='outcome_unknown'?'interrupted':'failed',error:ack.error??'rejected'};
+  if (!isMomentary(c.target) && ack.state!==c.state) return {status:'failed',error:'state_mismatch'};
+  return {status:'acked'};
+}
 export async function handleAck(id,ack,epoch) {
   const now=new Date();
   const filter={_id:ack.id,deviceId:id,bootId:ack.bootId,brokerEpoch:epoch,expiresAt:{$gt:now},status:'pending'};
   const c=await Command.findOne(filter).lean();
   if(!c || !(await Device.exists({_id:id,bootId:ack.bootId,presenceEpoch:epoch,online:true}))) return;
   // A digital output is confirmed only by an explicit matching state; no optimistic telemetry mutation.
-  const matches=isMomentary(c.target) || ack.state===c.state;
-  await terminal({...filter,expiresAt:{$gt:new Date()}},ack.ok && matches?'acked':'failed',!ack.ok?(ack.error??'rejected'):!matches?'state_mismatch':null);
+  const outcome=ackOutcome(c,ack);
+  await terminal({...filter,expiresAt:{$gt:new Date()}},outcome.status,outcome.error);
 }
 
 export function nextStep(c,now,connected,epoch) {

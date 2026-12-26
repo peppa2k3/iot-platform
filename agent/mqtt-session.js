@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 
 // Injectable transport for tests. One new nonce per MQTT transport connection;
 // retained status alone never gives a prior session permission to act.
-export function startAgentSession({ connect, url, options, base, handle, tasks, log = () => {}, makeId = randomUUID, heartbeatMs = 10000 }) {
+export function startAgentSession({ connect, url, options, base, handle, tasks, log = () => {}, makeId = randomUUID, heartbeatMs = 10000, reconnectMs = 5000 }) {
   let bootId = makeId(), subscribed = false;
   const will = () => JSON.stringify({ online: false, protocolVersion: 2, bootId });
   const client = connect(url, {
-    ...options, clean: true, reconnectPeriod: 5000, connectTimeout: 10000,
+    ...options, clean: true, reconnectPeriod: reconnectMs, connectTimeout: 10000,
     queueQoSZero: false, resubscribe: false,
     will: { topic: `${base}/status`, payload: will(), qos: 1, retain: true },
   });

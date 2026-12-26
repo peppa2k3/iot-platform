@@ -70,7 +70,6 @@ bool persist(size_t i, const iot::Record& record) {
     journalReady = false;
     return false;
   }
-  records[i] = record;
   return true;
 }
 
@@ -87,13 +86,16 @@ void sendAck(const char* id, bool ok, const char* error = nullptr, int state = -
   mqtt.publish((base + "/ack").c_str(), buf);
   sendImmediately = true;
 }
-void returnOutcome(const iot::Record& record) {
-  switch (record.outcome) {
-    case iot::Outcome::Applied:
-      sendAck(record.id, true, nullptr, record.target < 4 ? record.state : -1); break;
-    case iot::Outcome::Expired: sendAck(record.id, false, "expired"); break;
-    default: sendAck(record.id, false, "outcome_unknown"); break;
+
+iot::Outcome applyCommand(uint8_t target, bool state) {
+  if (target < 4) {
+    apply(outputs[target], state);
+    return iot::Outcome::Applied;
   }
+#ifdef WOL_MAC
+  if (target == 4) return sendWol() ? iot::Outcome::Applied : iot::Outcome::Unknown;
+#endif
+  return iot::Outcome::Unknown;
 }
 
 void onCommand(char* topic, byte* payload, unsigned int len) {
@@ -125,37 +127,14 @@ void onCommand(char* topic, byte* payload, unsigned int len) {
   uint64_t now = clockMs();
   if (lastClock > now && lastClock - now > 1000) { sendAck(id, false, "clock_rollback"); return; }
   if (now > lastClock) lastClock = now;
-  if (const char* error = iot::windowError(issued, expires, now)) {
-    sendAck(id, false, error); return;
-  }
-  if (!journalReady) { sendAck(id, false, "journal_unavailable"); return; }
   iot::Record record{};
   record.magic = iot::RECORD_MAGIC; memcpy(record.id, id, sizeof record.id);
   memcpy(record.session, sessionId, sizeof record.session);
   record.issued = issued; record.expires = expires; record.target = static_cast<uint8_t>(index);
   record.state = in["state"].as<bool>() ? 1 : 0; record.outcome = iot::Outcome::Pending;
-  const int existing = iot::findRecord(records, iot::JOURNAL_CAPACITY, id);
-  if (existing >= 0) {
-    const iot::Record& old = records[existing];
-    if (!iot::sameCommand(old, record)) sendAck(id, false, "id_conflict");
-    else returnOutcome(old);
-    return;
-  }
-  const int slot = iot::freeSlot(records, iot::JOURNAL_CAPACITY, now);
-  if (slot < 0) { sendAck(id, false, "journal_full"); return; }
-  // Persist intent before physical side effect. An interruption between this
-  // and the outcome write is "unknown", never a blind replay.
-  if (!persist(slot, record)) { sendAck(id, false, "journal_unavailable"); return; }
-  if (iot::windowError(issued, expires, clockMs())) record.outcome = iot::Outcome::Expired;
-  else if (index < 4) {
-    apply(outputs[index], record.state != 0);
-    record.outcome = iot::Outcome::Applied;
-  }
-#ifdef WOL_MAC
-  else record.outcome = sendWol() ? iot::Outcome::Applied : iot::Outcome::Unknown;
-#endif
-  if (!persist(slot, record)) { sendAck(id, false, "outcome_unknown"); return; }
-  returnOutcome(record);
+  const auto result = iot::dispatch(records, iot::JOURNAL_CAPACITY, journalReady, record,
+                                    now, persist, applyCommand, clockMs);
+  sendAck(id, result.ok, result.error, result.state);
 }
 
 void publishHealth() {
@@ -171,7 +150,8 @@ void publishHealth() {
   JsonDocument doc;
   doc["protocolVersion"] = 2; doc["bootId"] = sessionId; doc["sensorState"] = sensorState;
   if (healthy) { doc["temperature"] = t; doc["humidity"] = h; }
-  doc["rssi"] = WiFi.RSSI();
+  const int32_t rssi = WiFi.RSSI();
+  if (rssi >= -150 && rssi <= 0) doc["rssi"] = rssi;
   // Always report commanded output state even when DHT22 fails; current
   // physical relay/toggle position cannot be independently sensed here.
   for (auto& o : outputs) doc[o.name] = o.on;
@@ -199,7 +179,7 @@ void setup() {
   mqtt.setServer(MQTT_HOST, 8883);
   mqtt.setSocketTimeout(10);
   mqtt.setKeepAlive(30);
-  protocolReady = mqtt.setBufferSize(1024);
+  protocolReady = String(DEVICE_ID) != "backend" && mqtt.setBufferSize(1024);
   mqtt.setCallback(onCommand);
 }
 void loop() {
@@ -220,6 +200,7 @@ void loop() {
     if (mqtt.connect(DEVICE_ID, DEVICE_ID, DEVICE_PASS, st.c_str(), 1, true, lwt)) {
       if (!mqtt.subscribe((base + "/cmd").c_str(), 1)) { mqtt.disconnect(); return; }
       sendImmediately = true;
+      lastSend = now - 5000UL;  // fresh session publishes immediately
       backoff = 2000;
     } else {
       Serial.printf("MQTT lỗi %d\n", mqtt.state());
@@ -228,7 +209,9 @@ void loop() {
     }
   }
   mqtt.loop();
-  if (sendImmediately || now - lastSend >= 5000) {
+  // DHT22 takes at least 2 seconds between measurements; cap command-
+  // triggered reports too (duplicates must not create a telemetry storm).
+  if ((sendImmediately && now - lastSend >= 2000) || now - lastSend >= 5000) {
     sendImmediately = false;
     lastSend = now;
     publishHealth();

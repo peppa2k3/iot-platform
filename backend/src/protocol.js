@@ -48,5 +48,6 @@ export function publicDevice(row, epoch, now, ms) {
   const {presenceEpoch,reportEpoch,...out}=row;
   out.online=!!out.online && !!epoch && presenceEpoch===epoch && isFresh(out.lastSeen,now,ms);
   out.controlReady=out.online && out.protocolVersion===2 && reportEpoch===epoch && isFresh(out.lastReportAt,now,ms);
+  out.sensorReady=out.online && reportEpoch===epoch && out.sensorState==='ok' && hasSample(out.telemetry??{}) && isFresh(out.lastTelemetryAt,now,ms);
   return out;
 }

@@ -32,6 +32,24 @@ jobs:
       - run: npm test
       - if: matrix.directory == 'web'
         run: npm run build
+  windows-agent:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+      - run: npm ci
+      # Only a local protocol fixture and injected counters; never invoke actual OS tasks.
+      - run: npm test
   firmware:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -50,6 +68,9 @@ jobs:
       - working-directory: firmware
         run: |
           cp include/secrets.example.h include/secrets.h
+          pio run -e esp32dev
+          # Compile optional code path with a synthetic example, never flash/run hardware.
+          sed -i 's|^// #define WOL_MAC|#define WOL_MAC|' include/secrets.h
           pio run -e esp32dev
   compose:
     runs-on: ubuntu-latest

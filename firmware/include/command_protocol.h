@@ -89,4 +89,40 @@ inline int freeSlot(const Record* slots, size_t count, uint64_t now) {
     if (!slots[i].magic || (now > slots[i].expires && now - slots[i].expires >= JOURNAL_GRACE_MS)) return static_cast<int>(i);
   return -1;
 }
+
+struct Result { bool ok; const char* error; int state; };
+inline Result recordResult(const Record& r) {
+  switch (r.outcome) {
+    case Outcome::Applied: return {true, nullptr, r.target < 4 ? r.state : -1};
+    case Outcome::Expired: return {false, "expired", -1};
+    default: return {false, "outcome_unknown", -1};
+  }
+}
+// Pure, hardware-independent decision path used by the ESP32 callback.
+// save must durably commit before returning true; act is called at most
+// once for each live intent, and never for an unknown prior outcome.
+template<class Save, class Act, class Clock>
+Result dispatch(Record* slots, size_t count, bool journalReady, Record record,
+                uint64_t now, Save save, Act act, Clock clock) {
+  if (!validRecord(record)) return {false, "invalid_command", -1};
+  if (const char* error = windowError(record.issued, record.expires, now))
+    return {false, error, -1};
+  if (!journalReady) return {false, "journal_unavailable", -1};
+  const int existing = findRecord(slots, count, record.id);
+  if (existing >= 0) {
+    const Record& old = slots[existing];
+    if (!sameCommand(old, record)) return {false, "id_conflict", -1};
+    return recordResult(old);
+  }
+  const int slot = freeSlot(slots, count, now);
+  if (slot < 0) return {false, "journal_full", -1};
+  record.outcome = Outcome::Pending;
+  if (!save(slot, record)) return {false, "journal_unavailable", -1};
+  slots[slot] = record;
+  if (windowError(record.issued, record.expires, clock())) record.outcome = Outcome::Expired;
+  else record.outcome = act(record.target, record.state != 0);
+  if (!save(slot, record)) return {false, "outcome_unknown", -1};
+  slots[slot] = record;
+  return recordResult(record);
+}
 }  // namespace iot

@@ -45,5 +45,46 @@ int main() {
   assert(iot::freeSlot(journal, 2, start + 74999) == -1);
   assert(iot::freeSlot(journal, 2, start + 75000) == 0);
   r.id[36] = 'a'; assert(!iot::validRecord(r));
+
+  // Exercise the exact command dispatch used in onCommand, with fake actuators
+  // and durable records simulated by bytes. No GPIO or LAN traffic.
+  iot::Record live[1]{};
+  iot::Record durable[1]{};
+  iot::Record cmd{};
+  cmd.magic = iot::RECORD_MAGIC;
+  std::strcpy(cmd.id, id); std::strcpy(cmd.session, session);
+  cmd.issued = start; cmd.expires = start + 15000; cmd.target = 2; cmd.state = 1;
+  int actions = 0, saves = 0;
+  int failAt = 0;
+  uint64_t now = start;
+  auto save = [&](int i, const iot::Record& next) {
+    if (++saves == failAt) return false;
+    durable[i] = next; return true;
+  };
+  auto act = [&](uint8_t target, bool state) {
+    assert(target == 2 && state); ++actions;
+    return iot::Outcome::Applied;
+  };
+  auto clock = [&]() { return now; };
+  auto run = [&](iot::Record request, bool ready = true) {
+    return iot::dispatch(live, 1, ready, request, start, save, act, clock);
+  };
+  assert(run(cmd).ok && actions == 1 && saves == 2);
+  assert(run(cmd).ok && actions == 1 && saves == 2);  // lost ACK / duplicate
+  live[0] = durable[0];  // restart from persistent record
+  assert(run(cmd).ok && actions == 1);
+  auto different = cmd; different.state = 0;
+  assert(std::strcmp(run(different).error, "id_conflict") == 0 && actions == 1);
+  std::strcpy(different.id, "44444444-4444-4444-8444-444444444444");
+  assert(std::strcmp(run(different).error, "journal_full") == 0 && actions == 1);
+  assert(std::strcmp(run(cmd, false).error, "journal_unavailable") == 0);
+  live[0] = {}; durable[0] = {}; saves = 0; failAt = 1;
+  assert(!run(cmd).ok && actions == 1);  // failed durable intent, no effect
+  saves = 0; failAt = 2;
+  assert(std::strcmp(run(cmd).error, "outcome_unknown") == 0 && actions == 2);  // lost outcome, action uncertainty
+  live[0] = durable[0];
+  assert(std::strcmp(run(cmd).error, "outcome_unknown") == 0 && actions == 2);
+  live[0] = {}; durable[0] = {}; failAt = 0; now = start + 15000;
+  assert(std::strcmp(run(cmd).error, "expired") == 0 && actions == 2);  // expires while reserving
   std::cout << "Firmware protocol validation, expiry and journal bounds PASS\n";
 }

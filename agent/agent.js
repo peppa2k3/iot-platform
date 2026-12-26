@@ -8,7 +8,7 @@ import { startAgentSession } from './mqtt-session.js';
 const dir = import.meta.dirname;
 const read = f => readFileSync(join(dir, f), 'utf8');
 const cfg = JSON.parse(read('config.json').replace(/^\uFEFF/, ''));
-if (!/^[a-z0-9-]{3,32}$/.test(cfg.id ?? '') ||
+if (typeof cfg.id !== 'string' || cfg.id === 'backend' || !/^[a-z0-9-]{3,32}$/.test(cfg.id) ||
     typeof cfg.host !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$/.test(cfg.host) ||
     typeof cfg.password !== 'string' || !cfg.password) throw Error('Cấu hình kết nối không hợp lệ');
 const logFile = join(dir, 'agent.log');

@@ -1,6 +1,8 @@
 user backend
-topic read iot/#
-topic read $SYS/#
+topic read iot/+/telemetry
+topic read iot/+/status
+topic read iot/+/ack
+topic read $SYS/broker/uptime
 topic write iot/+/cmd
 
 pattern write iot/%u/telemetry

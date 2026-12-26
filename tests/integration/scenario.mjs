@@ -122,6 +122,16 @@ try {
   } });
   viewer = await login('viewer-ci', env.TEST_VIEWER_PASSWORD);
   await api('/api/audit', { cookie: viewer, expected: 403 });
+  const operatorPassword = randomUUID() + randomUUID();
+  await api('/api/users', {cookie:admin, method:'POST', expected:201, body:{
+    username:'operator-ci',password:operatorPassword,role:'operator',
+  }});
+  const operator = await login('operator-ci',operatorPassword);
+  await api('/api/users',{cookie:operator, expected:403});
+  // Verify authorization before any device session exists; no PC/WoL payload can be sent.
+  for (const target of ['lock','wake']) await api(deviceUrl+'/commands',{
+    cookie:operator,method:'POST',expected:403,body:{target,state:true},
+  });
   await startSse(admin);
 
   await startSimulator();
