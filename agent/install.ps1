@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $dir = $PSScriptRoot
 $user = "$env:USERDOMAIN\$env:USERNAME"
 foreach ($f in 'config.json','ca.crt') { if (-not (Test-Path "$dir\$f")) { throw "Thiếu $f" } }
-Push-Location $dir; npm install --omit=dev; Pop-Location
+Push-Location $dir
+try { npm ci --omit=dev; if ($LASTEXITCODE -ne 0) { throw "npm ci thất bại" } } finally { Pop-Location }
 # chỉ user này, Administrators và SYSTEM được sửa thư mục agent
 icacls $dir /inheritance:r /grant:r "${user}:(OI)(CI)M" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
 $node = (Get-Command node).Source

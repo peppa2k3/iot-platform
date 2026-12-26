@@ -1,11 +1,16 @@
 import { readFileSync, appendFileSync, statSync, renameSync } from 'node:fs';
 import { spawn, execFile } from 'node:child_process';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import mqtt from 'mqtt';
+import { CommandJournal, createCommandHandler } from './command-protocol.js';
+import { startAgentSession } from './mqtt-session.js';
 
 const dir = import.meta.dirname;
 const read = f => readFileSync(join(dir, f), 'utf8');
 const cfg = JSON.parse(read('config.json').replace(/^\uFEFF/, ''));
+if (!/^[a-z0-9-]{3,32}$/.test(cfg.id ?? '') ||
+    typeof cfg.host !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$/.test(cfg.host) ||
+    typeof cfg.password !== 'string' || !cfg.password) throw Error('Cấu hình kết nối không hợp lệ');
 const logFile = join(dir, 'agent.log');
 function log(msg) {
   const line = `${new Date().toISOString()} ${msg}`;
@@ -14,57 +19,34 @@ function log(msg) {
   try { appendFileSync(logFile, line + '\n'); } catch {}
 }
 
-// Whitelist cố định: server chỉ gửi TÊN tác vụ, không gửi đường dẫn hay tham số
+// No remote paths/arguments or arbitrary shell. Explicit local opt-in.
 const sys = exe => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', exe);
 const run = (exe, args) => new Promise((ok, fail) =>
   execFile(sys(exe), args, { timeout: 8000, windowsHide: true }, e => e ? fail(e) : ok()));
 const tasks = new Map();
 const builtin = {
   lock: () => run('rundll32.exe', ['user32.dll,LockWorkStation']),
-  shutdown: () => run('shutdown.exe', ['/s', '/t', '15']), // hủy bằng: shutdown /a
+  shutdown: () => run('shutdown.exe', ['/s', '/t', '15']),
 };
-for (const name of cfg.allow ?? []) if (Object.hasOwn(builtin, name)) tasks.set(name, builtin[name]);
-for (const [name, path] of Object.entries(cfg.apps ?? {})) {
-  if (!/^[a-z0-9-]{1,24}$/.test(name)) throw Error(`Tên ứng dụng không hợp lệ: ${name}`);
-  tasks.set(`app:${name}`, () => new Promise((ok, fail) => {
-    const p = spawn(path, [], { detached: true, stdio: 'ignore', shell: false });
-    p.once('error', fail);
-    p.once('spawn', () => { p.unref(); ok(); });
-  }));
-}
-
-const base = `iot/${cfg.id}`;
-const client = mqtt.connect(`mqtts://${cfg.host}:8883`, {
-  clientId: cfg.id, username: cfg.id, password: cfg.password, ca: read('ca.crt'),
-  clean: true, reconnectPeriod: 5000, connectTimeout: 10000, queueQoSZero: false,
-  will: { topic: `${base}/status`, payload: '{"online":false}', qos: 1, retain: true },
-});
-const send = (kind, data, opts) => client.connected && client.publish(`${base}/${kind}`, JSON.stringify(data), opts);
-const heartbeat = () => send('telemetry', { tasks: [...tasks.keys()] });
-const seen = new Map();
-
-client.on('connect', () => {
-  log('đã kết nối');
-  client.subscribe(`${base}/cmd`, { qos: 1 }, e => e && log(`subscribe lỗi: ${e.message}`));
-  send('status', { online: true }, { qos: 1, retain: true });
-  heartbeat();
-});
-client.on('error', e => log(`mqtt: ${e.message}`));
-setInterval(heartbeat, 10000);
-
-client.on('message', async (_t, buf, packet) => {
-  try {
-    if (packet.retain) return;
-    const { id, target, state } = JSON.parse(buf.toString());
-    if (typeof id !== 'string' || id.length !== 36) return;
-    if (!seen.has(id)) {
-      const task = state === true ? tasks.get(target) : undefined;
-      log(`lệnh ${String(target).slice(0, 40)} ${task ? 'chấp nhận' : 'TỪ CHỐI'}`);
-      seen.set(id, task
-        ? task().then(() => ({ ok: true }), e => { log(`lỗi: ${e.message}`); return { ok: false, error: 'exec_failed' }; })
-        : Promise.resolve({ ok: false, error: 'not_allowed' }));
-      if (seen.size > 100) seen.delete(seen.keys().next().value);
+if (cfg.enableActions === true && process.platform === 'win32') {
+  for (const name of cfg.allow ?? []) if (Object.hasOwn(builtin, name)) tasks.set(name, builtin[name]);
+  for (const [name, path] of Object.entries(cfg.apps ?? {})) {
+    if (!/^[a-z0-9-]{1,24}$/.test(name) || typeof path !== 'string' ||
+        !/^[A-Za-z]:\\/.test(path) || !win32.isAbsolute(path) || !/\.exe$/i.test(path)) {
+      throw Error('Khai báo ứng dụng không hợp lệ');
     }
-    send('ack', { id, ...await seen.get(id) }, { qos: 1 });
-  } catch (e) { log(`bỏ qua message: ${e.message}`); }
+    tasks.set(`app:${name}`, () => new Promise((ok, fail) => {
+      const p = spawn(path, [], { detached: true, stdio: 'ignore', shell: false });
+      p.once('error', fail);
+      p.once('spawn', () => { p.unref(); ok(); });
+    }));
+  }
+  if (tasks.size > 20) throw Error('Tối đa 20 tác vụ được khai báo');
+}
+const base = `iot/${cfg.id}`;
+const journal = new CommandJournal(join(dir, '.command-journal'));
+const handle = createCommandHandler({ journal, tasks });
+startAgentSession({
+  connect: mqtt.connect, url: `mqtts://${cfg.host}:8883`, base, handle, tasks, log,
+  options: { clientId: cfg.id, username: cfg.id, password: cfg.password, ca: read('ca.crt') },
 });

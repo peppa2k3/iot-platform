@@ -1,72 +1,109 @@
 import { randomUUID } from 'node:crypto';
 import mongoose from 'mongoose';
-import { z } from 'zod';
 import { log, bus } from './core.js';
 import { Device } from './db.js';
+import { recordAudit } from './audit.js';
+import { config } from './config.js';
+import { canActuate, isMomentary } from './protocol.js';
+export { PC_TASK, commandBody, ackSchema } from './protocol.js';
 
-const ACK_TIMEOUT_MS = 4000, MAX_ATTEMPTS = 3;
-const schema = new mongoose.Schema({
-  _id: String, deviceId: String, target: String, state: Boolean, user: String,
-  status: { type: String, default: 'pending' }, attempts: { type: Number, default: 1 }, error: String,
-  createdAt: { type: Date, default: Date.now }, sentAt: { type: Date, default: Date.now }, doneAt: Date,
-}, { versionKey: false });
-schema.index({ deviceId: 1, createdAt: -1 });
-// mỗi thiết bị + đầu ra chỉ có 1 lệnh đang chờ
-schema.index({ deviceId: 1, target: 1 }, { unique: true, partialFilterExpression: { status: 'pending' } });
-export const Command = mongoose.model('Command', schema);
-
-export const PC_TASK = /^(lock|shutdown|app:)/;
-export const commandBody = z.object({ target: z.string().regex(/^(led|buzzer|relay|fan|wake|lock|shutdown|app:[a-z0-9-]{1,24})$/), state: z.boolean() }).strict();
-export const ackSchema = z.object({ id: z.string().uuid(), ok: z.boolean(), state: z.boolean().optional(), error: z.string().max(80).optional() });
-export const httpError = (status, code) => Object.assign(new Error(code), { status, code });
-
-const publish = (client, c) => client.publish(`iot/${c.deviceId}/cmd`,
-  JSON.stringify({ id: c._id, target: c.target, state: c.state }), { qos: 1, retain: false },
-  err => err && log.warn({ err: err.message, id: c._id }, 'publish lỗi'));
-
-export async function sendCommand(client, deviceId, body, user) {
-  if (!client.connected) throw httpError(503, 'mqtt_unavailable');
-  const device = await Device.findById(deviceId).lean();
-  if (!device) throw httpError(404, 'device_not_found');
-  if (!device.online) throw httpError(409, 'device_offline');
-  const tasks = device.telemetry?.tasks;
-  const supported = PC_TASK.test(body.target) ? body.state && tasks?.includes(body.target)
-    : !tasks && (['led', 'buzzer'].includes(body.target) || device.telemetry?.[body.target] !== undefined);
-  if (!supported) throw httpError(409, 'unsupported');
-  let cmd;
-  try { cmd = (await Command.create({ _id: randomUUID(), deviceId, user, ...body })).toObject(); }
-  catch (e) { throw e.code === 11000 ? httpError(409, 'command_pending') : e; }
-  publish(client, cmd);
-  log.info({ id: cmd._id, deviceId, user, ...body }, 'command');
-  bus.emit('command', cmd);
-  return cmd;
+export const ACK_TIMEOUT_MS=4000, MAX_ATTEMPTS=3, COMMAND_TTL_MS=15000;
+const schema=new mongoose.Schema({
+  _id:String,deviceId:String,bootId:String,brokerEpoch:String,target:String,state:Boolean,user:String,
+  status:{type:String,default:'pending'},attempts:{type:Number,default:0},error:String,
+  createdAt:{type:Date,default:Date.now},sentAt:Date,doneAt:Date,expiresAt:Date,
+},{versionKey:false});
+schema.index({deviceId:1,createdAt:-1});
+schema.index({deviceId:1,target:1},{unique:true,partialFilterExpression:{status:'pending'}});
+schema.index({status:1,expiresAt:1});
+schema.index({createdAt:1},{expireAfterSeconds:config.RETENTION_DAYS*86400});
+export const Command=mongoose.model('Command',schema);
+export const httpError=(status,code)=>Object.assign(new Error(code),{status,code});
+export function publicCommand(c) { const {brokerEpoch, ...out}=c; return out; }
+export function envelope(c) {
+  return {protocolVersion:2, id:c._id, bootId:c.bootId, target:c.target, state:c.state,
+    issuedAt:new Date(c.createdAt).toISOString(),expiresAt:new Date(c.expiresAt).toISOString()};
+}
+function publish(client,c) {
+  if (!client.connected || client.presenceEpoch!==c.brokerEpoch || Date.now()>=+new Date(c.expiresAt)) return;
+  client.publish(`iot/${c.deviceId}/cmd`,JSON.stringify(envelope(c)),{qos:1,retain:false},err=>{
+    if (err) log.warn({id:c._id,errorType:err.name},'command publish not confirmed');
+  });
+}
+function signal(c) { bus.emit('command',publicCommand(c)); }
+async function terminal(filter,status,error) {
+  const c=await Command.findOneAndUpdate({...filter,status:'pending'},{$set:{status,doneAt:new Date(),...(error?{error}:{})}},{new:true}).lean();
+  if(c){
+    await recordAudit('command.'+status,c.user,c.deviceId,{commandId:c._id,target:c.target});
+    signal(c);
+  }
+  return c;
+}
+export async function sendCommand(client,deviceId,body,user) {
+  const epoch=client.presenceEpoch;
+  if (!client.connected || !epoch) throw httpError(503,'mqtt_unavailable');
+  const device=await Device.findById(deviceId).lean();
+  if (!device) throw httpError(404,'device_not_found');
+  const now=Date.now(), reason=canActuate(device,body.target,epoch,now,config.OFFLINE_AFTER_SEC*1000);
+  if(reason) throw httpError(409,reason);
+  const createdAt=new Date(now);
+  let c;
+  try { c=(await Command.create({_id:randomUUID(),deviceId,user,...body,bootId:device.bootId,brokerEpoch:epoch,
+    createdAt,sentAt:createdAt,expiresAt:new Date(now+COMMAND_TTL_MS),attempts:1})).toObject(); }
+  catch(e){throw e.code===11000 ? httpError(409,'command_pending'):e;}
+  await recordAudit('command.accept',user,deviceId,{commandId:c._id,target:c.target});
+  // A reconnect after this read still cannot act on the old session: the recipient validates the nonce and deadline.
+  const valid=await Device.exists({_id:deviceId,bootId:c.bootId,presenceEpoch:epoch,reportEpoch:epoch,online:true});
+  if (valid) publish(client,c);
+  signal(c);
+  return publicCommand(c);
 }
 
-export async function handleAck(deviceId, ack) {
-  const cmd = await Command.findOneAndUpdate({ _id: ack.id, deviceId, status: 'pending' },
-    { status: ack.ok ? 'acked' : 'failed', error: ack.error, doneAt: new Date() }, { new: true }).lean();
-  if (!cmd) return; // ACK trùng hoặc đã quá hạn
-  bus.emit('command', cmd);
-  if (ack.ok && ack.state !== undefined) {
-    const d = await Device.findByIdAndUpdate(deviceId, { [`telemetry.${cmd.target}`]: ack.state }, { new: true }).lean();
-    if (d) bus.emit('device', d);
+export async function handleAck(id,ack,epoch) {
+  const now=new Date();
+  const filter={_id:ack.id,deviceId:id,bootId:ack.bootId,brokerEpoch:epoch,expiresAt:{$gt:now},status:'pending'};
+  const c=await Command.findOne(filter).lean();
+  if(!c || !(await Device.exists({_id:id,bootId:ack.bootId,presenceEpoch:epoch,online:true}))) return;
+  // A digital output is confirmed only by an explicit matching state; no optimistic telemetry mutation.
+  const matches=isMomentary(c.target) || ack.state===c.state;
+  await terminal({...filter,expiresAt:{$gt:new Date()}},ack.ok && matches?'acked':'failed',!ack.ok?(ack.error??'rejected'):!matches?'state_mismatch':null);
+}
+
+export function nextStep(c,now,connected,epoch) {
+  if(!c.expiresAt || !c.bootId || !c.brokerEpoch) return 'interrupted';
+  if(now>=+new Date(c.expiresAt)) return c.attempts>=(isMomentary(c.target)?1:MAX_ATTEMPTS)?'timeout':'expired';
+  // Leave the target locked until expiry. On backend reconnect an earlier publish may still be in flight.
+  if(!connected || epoch!==c.brokerEpoch || isMomentary(c.target) || c.attempts>=MAX_ATTEMPTS ||
+    now-+new Date(c.sentAt)<ACK_TIMEOUT_MS) return 'wait';
+  return 'retry';
+}
+export async function retryTick(client) {
+  const cutoff=new Date(Date.now()-ACK_TIMEOUT_MS);
+  const pending=await Command.find({status:'pending',$or:[{expiresAt:null},{expiresAt:{$lte:new Date()}},
+    {sentAt:{$lte:cutoff}}]}).sort({expiresAt:1}).limit(256).lean();
+  for(const c of pending) {
+    const where={_id:c._id,attempts:c.attempts};
+    const action=nextStep(c,Date.now(),client.connected,client.presenceEpoch);
+    if(action==='interrupted'||action==='expired'||action==='timeout'){await terminal(where,action);continue;}
+    if(action!=='retry') continue;
+    const d=await Device.findById(c.deviceId).lean();
+    if(d?.bootId && d.bootId!==c.bootId){await terminal(where,'interrupted','session_changed');continue;}
+    if(canActuate(d,c.target,client.presenceEpoch,Date.now(),config.OFFLINE_AFTER_SEC*1000)) continue;
+    const u=await Command.findOneAndUpdate({...where,status:'pending',sentAt:c.sentAt,expiresAt:{$gt:new Date()}},
+      {$set:{sentAt:new Date()},$inc:{attempts:1}},{new:true}).lean();
+    if(u){signal(u);publish(client,u);}
   }
 }
-
+// All superseded commands still match their original session. Late ACKs cannot revive them.
+export async function interruptOldSession(deviceId,bootId) {
+  const old=await Command.find({deviceId,status:'pending',bootId:{$ne:bootId}}).select('_id').lean();
+  for(const c of old) await terminal({_id:c._id},'interrupted','session_changed');
+}
 export function startRetry(client) {
-  setInterval(async () => {
-    try {
-      const filter = { status: 'pending', sentAt: { $lt: new Date(Date.now() - ACK_TIMEOUT_MS) } };
-      for (const c of await Command.find(filter).lean()) {
-        const retry = c.attempts < MAX_ATTEMPTS && Date.now() - c.createdAt < 20000;
-        if (retry && !client.connected) continue;
-        const u = await Command.findOneAndUpdate({ _id: c._id, ...filter }, retry
-          ? { sentAt: new Date(), $inc: { attempts: 1 } }
-          : { status: 'timeout', doneAt: new Date() }, { new: true }).lean();
-        if (!u) continue;
-        if (retry) publish(client, u);
-        bus.emit('command', u);
-      }
-    } catch (err) { log.error({ err: err.message }, 'retry'); }
-  }, 1000);
+  let busy=false;
+  const timer=setInterval(async()=>{
+    if(busy)return; busy=true;
+    try{await retryTick(client);}catch(e){log.error({errorType:e.name},'command sweep');}finally{busy=false;}
+  },1000);
+  timer.unref(); return ()=>clearInterval(timer);
 }

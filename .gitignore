@@ -6,3 +6,7 @@ node_modules
 agent/config.json
 agent/ca.crt
 agent/*.log*
+mosquitto/.provision.lock
+mosquitto/config/.passwd.*
+mosquitto/config/passwd.backup*
+__pycache__/

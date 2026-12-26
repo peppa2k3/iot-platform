@@ -46,7 +46,7 @@ async function evaluate(d) {
   await set(d, 'offline', !pc && d.online === false, pc || d.online === true);
   for (const [type, max, value, gap] of [['temp_high', d.tempMax, d.telemetry?.temperature, 1], ['hum_high', d.humMax, d.telemetry?.humidity, 5]]) {
     if (max == null) await set(d, type, false, true);
-    else if (d.online && value != null) await set(d, type, value > max, value <= max - gap, value);
+    else if (d.online && d.sensorState === 'ok' && value != null) await set(d, type, value > max, value <= max - gap, value);
   }
 }
 export async function startAlerts() {

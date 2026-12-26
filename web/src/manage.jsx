@@ -5,15 +5,33 @@ const TEXT = { temp_high: 'Nhiệt độ cao', hum_high: 'Độ ẩm cao', offli
 
 export function Alerts({ version, canAck, names }) {
   const [list, setList] = useState([]);
-  const load = () => call('/api/alerts').then(setList).catch(() => {});
-  useEffect(() => { load(); }, [version]);
-  if (!list.length) return null;
+  const [refresh, setRefresh] = useState(0);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    call('/api/alerts', 'GET', undefined, { signal: controller.signal })
+      .then(rows => {
+        if (!controller.signal.aborted) { setList(rows); setError(''); }
+      }).catch(() => { if (!controller.signal.aborted) setError('Chưa đồng bộ được danh sách cảnh báo.'); });
+    return () => controller.abort();
+  }, [version, refresh]);
+  async function ack(id) {
+    setPending(id);
+    try {
+      await call(`/api/alerts/${id}/ack`, 'POST');
+      setRefresh(r => r + 1);
+    } catch { setError('Không xác nhận được cảnh báo.'); }
+    finally { setPending(''); }
+  }
+  if (!list.length && !error) return null;
   return (
     <section aria-live="polite">
       <h2>Cảnh báo</h2>
+      {error && <p role="alert">{error} <button onClick={() => setRefresh(r => r + 1)}>Tải lại</button></p>}
       <ul>{list.map(a => (
-        <li key={a._id}>{new Date(a.openedAt).toLocaleString('vi-VN')} · {names[a.deviceId] || a.deviceId}: {TEXT[a.type]}{a.value != null && ` (${a.value})`} · {a.open ? 'Đang xảy ra' : 'Đã hết'}
-          {a.ackedBy ? ` · ${a.ackedBy} đã xem` : canAck && <button onClick={() => call(`/api/alerts/${a._id}/ack`, 'POST').then(load).catch(() => {})}>Đã xem</button>}
+        <li key={a._id}>{new Date(a.openedAt).toLocaleString('vi-VN')} · {names[a.deviceId] || a.deviceId}: {TEXT[a.type] ?? a.type}{a.value != null && ` (${a.value})`} · {a.open ? 'Đang xảy ra' : 'Đã hết'}
+          {a.ackedBy ? ` · ${a.ackedBy} đã xem` : canAck && <button disabled={!!pending} onClick={() => ack(a._id)}>Đã xem</button>}
         </li>
       ))}</ul>
     </section>

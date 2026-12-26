@@ -2,6 +2,7 @@
   "host": "mqtt.example.com",
   "id": "pc-01",
   "password": "mat-khau-thiet-bi",
-  "allow": ["lock", "shutdown"],
-  "apps": { "notepad": "C:\\Windows\\System32\\notepad.exe" }
+  "allow": [],
+  "apps": {},
+  "enableActions": false
 }

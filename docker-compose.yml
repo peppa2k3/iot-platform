@@ -5,21 +5,54 @@ services:
   mongo:
     <<: *common
     image: mongo:7
-    environment: { MONGO_INITDB_ROOT_USERNAME: iot, MONGO_INITDB_ROOT_PASSWORD: "${MONGO_PASSWORD:?}" }
-    volumes: [mongo:/data/db]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: iot
+      MONGO_INITDB_ROOT_PASSWORD: "${MONGO_PASSWORD:?}"
+      MONGO_INITDB_DATABASE: iot
+      MONGO_APP_PASSWORD: "${MONGO_APP_PASSWORD:?}"
+    volumes:
+      - mongo:/data/db
+      - ./mongo/init/01-app-user.js:/docker-entrypoint-initdb.d/01-app-user.js:ro
     healthcheck: { test: ["CMD","mongosh","--quiet","--eval","db.adminCommand('ping')"], interval: 15s, timeout: 10s, retries: 10 }
   mosquitto:
     <<: *common
     image: eclipse-mosquitto:2
-    ports: ["8883:8883"]
-    environment: { MQTT_PASSWORD: "${MQTT_PASSWORD:?}" }
-    volumes: [./mosquitto/config:/mosquitto/config, ./mosquitto/certs:/mosquitto/certs:ro, mqtt:/mosquitto/data]
-    healthcheck: { test: ["CMD-SHELL","mosquitto_sub -u backend -P \"$$MQTT_PASSWORD\" -t '$$SYS/broker/uptime' -C 1 -W 5"], interval: 20s, timeout: 8s, retries: 5 }
+    user: "1883:1883"
+    entrypoint: ["/usr/sbin/mosquitto"]
+    command: ["-c", "/mosquitto/config/mosquitto.conf"]
+    ports: ["${MQTT_BIND_ADDRESS:-0.0.0.0}:${MQTT_PORT:-8883}:8883"]
+    environment:
+      MQTT_PASSWORD: "${MQTT_PASSWORD:?}"
+      MQTT_HOST: "${MQTT_HOST:?}"
+    volumes:
+      - ./mosquitto/config:/mosquitto/config:ro
+      # Mount only public certificates and the broker key, never the CA signing key.
+      - {type: bind, source: ./mosquitto/certs/ca.crt, target: /mosquitto/certs/ca.crt, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./mosquitto/certs/server.crt, target: /mosquitto/certs/server.crt, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./mosquitto/certs/server.key, target: /mosquitto/certs/server.key, read_only: true, bind: {create_host_path: false}}
+      - mqtt:/mosquitto/data
+    healthcheck:
+      # mosquitto_sub supports XDG config (including credentials); keep the
+      # password out of argv, host process listings and healthcheck output.
+      test:
+        - CMD-SHELL
+        - >-
+          set -eu; umask 077; conf=$$(mktemp -d /dev/shm/mqtt-health.XXXXXX);
+          trap 'rm -rf "$$conf"' EXIT;
+          printf '%s\n' '-u backend' "-P $$MQTT_PASSWORD" > "$$conf/mosquitto_sub";
+          XDG_CONFIG_HOME="$$conf" mosquitto_sub -t '$$SYS/broker/uptime' -C 1 -W 5
+      interval: 20s
+      timeout: 8s
+      retries: 5
   api:
     <<: *common
     build: ./backend
     environment:
-      MONGO_URL: mongodb://iot:${MONGO_PASSWORD}@mongo:27017/iot?authSource=admin
+      MONGO_HOST: mongo
+      MONGO_PORT: "27017"
+      MONGO_DB: iot
+      MONGO_USER: iot_app
+      MONGO_PASSWORD: "${MONGO_APP_PASSWORD:?}"
       MQTT_URL: mqtt://mosquitto:1883
       MQTT_PASSWORD: ${MQTT_PASSWORD}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}

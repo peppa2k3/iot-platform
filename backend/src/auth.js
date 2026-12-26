@@ -4,7 +4,8 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { config } from './config.js';
-import { log } from './core.js';
+import { recordAudit } from './audit.js';
+import { log, bus } from './core.js';
 
 export const ROLES = {
   viewer: ['device:read'],
@@ -17,7 +18,8 @@ const User = mongoose.model('User', new mongoose.Schema({
 }, { versionKey: false, timestamps: true }));
 
 const username = z.string().regex(/^[a-z0-9._-]{3,32}$/);
-const password = z.string().min(10).max(72);
+const bcryptInput = z.string().max(72).refine(s=>Buffer.byteLength(s,'utf8')<=72, 'Password too long');
+const password = z.string().min(10).pipe(bcryptInput);
 const role = z.enum(['viewer', 'operator', 'admin']);
 const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
 const fail = (res, status, error) => res.status(status).json({ error });
@@ -58,10 +60,11 @@ export function authRoutes() {
   r.use((req, res, next) => req.method === 'GET' || req.is('application/json') ? next() : fail(res, 415, 'json_required'));
 
   r.post('/auth/login', wrap(async (req, res) => {
+    if (!attempts.has(req.ip) && attempts.size>=10000) return fail(res,429,'too_many_attempts');
     const n = (attempts.get(req.ip) ?? 0) + 1;
     attempts.set(req.ip, n);
     if (n > 10) return fail(res, 429, 'too_many_attempts');
-    const body = z.object({ username, password: z.string().max(72) }).parse(req.body);
+    const body = z.object({ username, password: bcryptInput }).strict().parse(req.body);
     const u = await User.findOne({ username: body.username }).lean();
     const ok = await bcrypt.compare(body.password, u?.passwordHash ?? dummy);
     if (!ok || !u?.active) { log.warn({ username: body.username, ip: req.ip }, 'đăng nhập sai'); return fail(res, 401, 'invalid_credentials'); }
@@ -78,17 +81,18 @@ export function authRoutes() {
     const b = z.object({ username, password, role }).strict().parse(req.body);
     try { await User.create({ username: b.username, role: b.role, passwordHash: await hash(b.password) }); }
     catch (e) { if (e.code === 11000) return fail(res, 409, 'username_taken'); throw e; }
-    log.info({ by: req.user.username, username: b.username, role: b.role }, 'tạo user');
+    await recordAudit('user.create',req.user.username,b.username);
     res.status(201).end();
   }));
   r.patch('/users/:username', wrap(async (req, res) => {
     const name = username.parse(req.params.username);
-    const { password: p, ...set } = z.object({ role, active: z.boolean(), password }).partial().strict().parse(req.body);
+    const { password: p, ...set } = z.object({ role, active: z.boolean(), password }).partial().strict().refine(x=>Object.keys(x).length>0).parse(req.body);
     if (name === req.user.username) return fail(res, 409, 'cannot_edit_self');
     if (p) set.passwordHash = await hash(p);
     const u = await User.findOneAndUpdate({ username: name }, { $set: set, $inc: { tokenVersion: 1 } });
     if (!u) return fail(res, 404, 'user_not_found');
-    log.info({ by: req.user.username, username: name, role: set.role, active: set.active }, 'sửa user');
+    bus.emit('revoke',name);
+    await recordAudit('user.update',req.user.username,name);
     res.status(204).end();
   }));
   return r;

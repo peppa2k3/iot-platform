@@ -1,13 +1,16 @@
 import mongoose from 'mongoose';
 import { config } from './config.js';
 import { log } from './core.js';
-import { connectDb } from './db.js';
+import { Command } from './commands.js';
+import { Audit } from './audit.js';
+import { connectDb, Device, Telemetry } from './db.js';
 import { startMqtt } from './mqtt.js';
 import { bootstrapAdmin } from './auth.js';
 import { startAlerts } from './alerts.js';
 import { createApp } from './api.js';
 
 await connectDb();
+await Promise.all([Command.init(), Audit.init(), Device.init(), Telemetry.init()]);
 await bootstrapAdmin();
 await startAlerts();
 const client = startMqtt();

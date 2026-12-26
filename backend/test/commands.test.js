@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+// No DB, broker, or device. Populate config only for importing the model.
+Object.assign(process.env,{MONGO_URL:'mongodb://unopened.invalid/test',JWT_SECRET:'fixture-not-used-by-tests'.repeat(2),MQTT_URL:'mqtt://unopened.invalid',MQTT_PASSWORD:'unused-fixture'});
+const {nextStep,envelope,publicCommand,ACK_TIMEOUT_MS,MAX_ATTEMPTS,COMMAND_TTL_MS}=await import('../src/commands.js');
+const now=Date.now(),epoch='current';
+const c={_id:randomUUID(),bootId:randomUUID(),brokerEpoch:epoch,target:'led',state:true,createdAt:new Date(now),sentAt:new Date(now),expiresAt:new Date(now+COMMAND_TTL_MS),attempts:1};
+test('all retries keep identical immutable wire id/session/expiry',()=>{
+  assert.deepEqual(envelope(c),envelope({...c,attempts:2,sentAt:new Date(now+4000)}));
+  assert.equal(envelope(c).expiresAt,c.expiresAt.toISOString());assert.equal(envelope(c).protocolVersion,2);
+  assert.equal('brokerEpoch' in publicCommand(c),false);
+});
+test('first retry only after ACK window, capped and not during disconnect',()=>{
+  assert.equal(nextStep(c,now+ACK_TIMEOUT_MS-1,true,epoch),'wait');
+  assert.equal(nextStep(c,now+ACK_TIMEOUT_MS,true,epoch),'retry');
+  assert.equal(nextStep(c,now+ACK_TIMEOUT_MS,false,epoch),'wait');
+  assert.equal(nextStep(c,now+ACK_TIMEOUT_MS,true,'replacement'),'wait');
+  assert.equal(nextStep({...c,attempts:MAX_ATTEMPTS},now+ACK_TIMEOUT_MS,true,epoch),'wait');
+});
+test('wall clock deadline wins while disconnected and at exact equality; older unsafe format never gets resent',()=>{
+  assert.equal(nextStep(c,now+COMMAND_TTL_MS,false,null),'expired');
+  assert.equal(nextStep({...c,attempts:3},now+COMMAND_TTL_MS,true,epoch),'timeout');
+  assert.equal(nextStep({...c,bootId:null},now,true,epoch),'interrupted');
+});
+test('single-shot tasks lock target until expiry and never get automatic application retries',()=>{
+  for(const target of ['wake','shutdown','lock','app:dashboard']){
+    assert.equal(nextStep({...c,target},now+ACK_TIMEOUT_MS,true,epoch),'wait');
+    assert.equal(nextStep({...c,target},now+COMMAND_TTL_MS,false,null),'timeout');
+  }
+});

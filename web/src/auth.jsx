@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 
-export const call = async (url, method = 'GET', body) => {
-  const r = await fetch(url, { method, signal: AbortSignal.timeout(8000),
+export const call = async (url, method = 'GET', body, { signal } = {}) => {
+  const timeout = AbortSignal.timeout(8000);
+  const r = await fetch(url, { method, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
     body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
   const data = await r.json().catch(() => null);

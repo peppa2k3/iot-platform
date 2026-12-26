@@ -1,0 +1,9 @@
+# Isolated runner only. No Traefik instance or production secrets.
+services:
+  mosquitto:
+    ports: !override ['127.0.0.1:18883:8883']
+  api:
+    environment:
+      COOKIE_SECURE: 'false'
+  web:
+    ports: !override ['127.0.0.1:18080:80']

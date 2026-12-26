@@ -12,3 +12,13 @@ button{flex:1 1 40%;margin-bottom:8px;margin:0 4px;padding:10px;font:inherit;bor
 button[aria-pressed=true]{background:var(--line);color:var(--panel)} button:disabled{opacity:.45;cursor:default}
 ul{padding:0;list-style:none;font-size:.85rem}
 form{display:flex;flex-wrap:wrap;gap:8px}input,select{font:inherit;padding:8px}
+/* Avoid horizontal overflow on narrow phones and expose keyboard focus. */
+*{box-sizing:border-box}
+.grid{grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}
+input,select,button{max-width:100%}
+section{min-width:0;overflow-wrap:anywhere}
+.controls{justify-content:flex-start;gap:8px}
+.controls button{margin:0}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--line);outline-offset:3px}
+[role=alert]{color:#a4262c}
+@media(prefers-color-scheme:dark){[role=alert]{color:#ffa8a8}}
