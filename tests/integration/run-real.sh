@@ -103,7 +103,26 @@ for service in mongo mosquitto api; do
   esac
   [[ "$(docker inspect --format '{{.HostConfig.Memory}}:{{.HostConfig.NanoCpus}}' "$id")" = "$expected" ]]
 done
-[[ -z "$(docker compose port mongo 27017 2>/dev/null || true)" ]]
-[[ -z "$(docker compose port api 3000 2>/dev/null || true)" ]]
-[[ -z "$(docker compose port mosquitto 1883 2>/dev/null || true)" ]]
+# Inspect actual published bindings. Compose's "port" command can return a
+# placeholder for a merely EXPOSE'd container port, which is not host exposure.
+for service in mongo mosquitto api; do
+  id=$(docker compose ps -q "$service")
+  python3 - "$service" "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" "$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$id")" <<'PY_PORTS'
+import json, sys
+service, requested, actual = sys.argv[1:]
+expected = {
+    "mongo": {},
+    "mosquitto": {"8883/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18883"}]},
+    "api": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}]},
+}[service]
+for name, raw in (("requested", requested), ("actual", actual)):
+    ports = json.loads(raw)
+    # A null value marks an exposed-only (never published) container port.
+    published = {port: bindings for port, bindings in (ports or {}).items() if bindings}
+    print(f"{service} {name} published ports: {json.dumps(published, sort_keys=True)}")
+    if published != expected:
+        raise SystemExit(f"Unexpected {name} host exposure for {service}")
+PY_PORTS
+done
+printf '%s\n' 'PASS: exact loopback published-port allowlist; no Mongo, internal MQTT or API 3000 exposure'
 docker image inspect iot-real-app:test --format '{{.Id}}'
