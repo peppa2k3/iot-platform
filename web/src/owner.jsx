@@ -5,8 +5,8 @@ const base='/api/owner/devices';
 export const canManageOwner = me => !me.demo && me.role==='admin' && me.permissions?.includes('user:manage');
 const time=t=>t&&Number.isFinite(Date.parse(t))?new Date(t).toLocaleString('vi-VN'):'Chưa có';
 const states={active:'Đã đăng ký',revoked:'Đã thu hồi',unmanaged:'Chưa quản lý'};
-const errors={403:'Bạn không có quyền quản lý.',409:'Thiết bị đã tồn tại hoặc trạng thái đã thay đổi.',400:'Thông tin không hợp lệ.',503:'Dịch vụ đăng ký chưa sẵn sàng. Đồng bộ lại; nếu mật khẩu chưa được nhận, đổi mật khẩu để cấp mới.',429:'Quá nhiều thao tác; hãy chờ một phút.'};
-const errorText=e=>errors[e.status]??'Không xác nhận được kết quả từ máy chủ. Tải lại danh sách trước khi thử lại.';
+const errors={403:'Bạn không có quyền quản lý.',409:'Mã thiết bị đã tồn tại, đã đạt giới hạn đăng ký hoặc trạng thái đã thay đổi. Hãy đồng bộ lại.',400:'Thông tin không hợp lệ.',503:'Dịch vụ đăng ký chưa sẵn sàng. Đồng bộ lại; nếu mật khẩu chưa được nhận, đổi mật khẩu để cấp mới.',429:'Quá nhiều thao tác; hãy chờ một phút.'};
+const errorText=e=>e.message==='device_not_seen'?'Thiết bị chưa gửi tín hiệu của phiên đăng ký; chưa thể xác nhận cài đặt.':errors[e.status]??'Không xác nhận được kết quả từ máy chủ. Tải lại danh sách trước khi thử lại.';
 const endpoint=(id,suffix='')=>base+'/'+encodeURIComponent(id)+suffix;
 
 function Fields({item={},disabled=false}) {
@@ -44,13 +44,13 @@ function DeviceCard({d,busy,available,onRun,onConfirm}) {
   const capabilities=Array.isArray(d.capabilities)?d.capabilities.filter(x=>typeof x==='string'):[];
   return <section aria-label={id} className="owner-device">
     <header><div><h3>{d.name||id}</h3><small>{id}</small></div><span className={`status-pill ${d.enrollment==='active'?'good':d.enrollment==='revoked'?'bad':'muted'}`}>{states[d.enrollment]??'Chưa xác định'}</span></header>
-    <dl className="owner-meta"><div><dt>Kết nối</dt><dd>{d.online===true?'Trực tuyến':d.online===false?'Mất kết nối':'Chưa xác minh'}</dd></div><div><dt>Tín hiệu cuối</dt><dd>{time(d.lastSeen)}</dd></div><div><dt>Chế độ</dt><dd>{d.commissioned?'Đã hoàn tất cài đặt':'Chưa hoàn tất cài đặt'}</dd></div><div><dt>Khả năng báo cáo</dt><dd>{capabilities.join(', ')||'Chưa xác minh'}</dd></div></dl>
+    <dl className="owner-meta"><div><dt>Kết nối</dt><dd>{!available?'Chưa xác minh':d.enrollment==='revoked'?'Đã thu hồi kết nối':d.lifecycle==='pending'?'Chờ kết nối lần đầu':d.online===true?'Trực tuyến':d.online===false?'Mất kết nối':'Chưa xác minh'}</dd></div><div><dt>Tín hiệu cuối</dt><dd>{time(d.lastSeen)}</dd></div><div><dt>Chế độ</dt><dd>{d.commissioned?'Đã hoàn tất cài đặt':'Chưa hoàn tất cài đặt'}</dd></div><div><dt>Khả năng báo cáo</dt><dd>{capabilities.join(', ')||'Chưa xác minh'}</dd></div></dl>
     <form key={JSON.stringify([d.name,d.location,d.group])} aria-label={'Sửa '+id} onSubmit={e=>{e.preventDefault();const fields=Object.fromEntries(new FormData(e.currentTarget));if(!fields.name?.trim())delete fields.name;onRun(endpoint(id),'PATCH',fields);}}>
       <Fields item={d} disabled={busy||!available}/><button disabled={busy||!available}>Lưu thông tin</button>
     </form>
     {d.enrollment==='revoked'&&<div className="owner-actions"><button disabled={busy||!available} onClick={()=>onConfirm({id,kind:'restore'})}>Cấp lại quyền</button></div>}
     {d.enrollment==='active'&&<div className="owner-actions">
-      <button disabled={busy||!available} onClick={()=>onConfirm({id,kind:'commission',value:!d.commissioned})}>{d.commissioned?'Đánh dấu chưa hoàn tất':'Đánh dấu hoàn tất cài đặt'}</button>
+      <button disabled={busy||!available||d.lifecycle==='pending'&&!d.commissioned} onClick={()=>onConfirm({id,kind:'commission',value:!d.commissioned})}>{d.commissioned?'Đánh dấu chưa hoàn tất':'Đánh dấu hoàn tất cài đặt'}</button>
       <button disabled={busy||!available} onClick={()=>onConfirm({id,kind:'rotate'})}>Đổi mật khẩu</button>
       <button disabled={busy||!available} className="owner-danger" onClick={()=>onConfirm({id,kind:'revoke'})}>Thu hồi</button>
     </div>}
@@ -92,7 +92,7 @@ function ManagementContent({me,onLogout}){
     if(lock.current||!available||credentials)return;
     lock.current=true;setBusy(true);setError('');setNote('');setConfirmation(null);
     try{
-      const result=await call(url,method,body,{timeoutMs:60000});
+      const result=await call(url,method,body,{timeoutMs:120000});
       if(!mounted.current)return;
       if(typeof result?.credentials?.username==='string'&&typeof result.credentials.password==='string'){
         setCredentials({username:result.credentials.username,password:result.credentials.password});
@@ -104,6 +104,8 @@ function ManagementContent({me,onLogout}){
     finally{lock.current=false;if(mounted.current)setBusy(false);}
   };
   const all=Array.isArray(inventory?.devices)?inventory.devices:[];
+  const registeredCount=all.filter(d=>d.enrollment==='active'||d.enrollment==='revoked').length;
+  const maxDevices=onboarding?.maxDevices??16;const full=available&&registeredCount>=maxDevices;
   const shown=all.filter(d=>normalize([d.deviceId,d.name,d.location,d.group].join(' ')).includes(normalize(search)));
   return <div className="owner-page">
     <div className="section-heading"><h2>Quản lý thiết bị</h2><button disabled={busy} onClick={()=>setReload(v=>v+1)}>Đồng bộ lại</button></div>
@@ -120,9 +122,10 @@ function ManagementContent({me,onLogout}){
     </section>}
     <section>
       <h2>Đăng ký thiết bị</h2><p>Thiết bị mới được cấp định danh MQTT riêng, mặc định chỉ giám sát.</p>
+      {available&&<p role="status">Đã dùng {registeredCount}/{maxDevices} định danh (gồm đã thu hồi). {full?'Hãy sử dụng một định danh đã thu hồi nếu cần cấp lại.':''}</p>}
       <form aria-label="Đăng ký thiết bị" onSubmit={async e=>{e.preventDefault();const f=e.currentTarget;if(await run(base,'POST',Object.fromEntries(new FormData(f))))f.reset();}}>
-        <label>Mã thiết bị<input name="deviceId" required minLength={3} maxLength={32} pattern="[a-z0-9\-]{3,32}" placeholder="esp32-phong-1" disabled={unavailable}/></label>
-        <Fields disabled={unavailable}/><button disabled={unavailable}>Đăng ký</button>
+        <label>Mã thiết bị<input name="deviceId" required minLength={3} maxLength={32} pattern="[a-z0-9][a-z0-9\-]{1,30}[a-z0-9]" placeholder="esp32-phong-1" disabled={unavailable||full}/></label>
+        <Fields disabled={unavailable||full}/><button disabled={unavailable||full}>Đăng ký</button>
       </form>
     </section>
     {onboarding?<Onboarding data={onboarding}/>:<p role="status">Chưa tải được thông tin chứng chỉ và hướng dẫn kết nối.</p>}
@@ -151,7 +154,7 @@ function OwnerUsers({me,onLogout,onChange}) {
     if(lock.current)return;
     lock.current=true;setBusy(true);setError('');setNote('');setPending(null);
     try{
-      await call(url,method,body,{timeoutMs:60000});
+      await call(url,method,body,{timeoutMs:120000});
       if(logout){onLogout?.();return;}
       setNote('Đã cập nhật tài khoản.');setVersion(v=>v+1);onChange();
     }catch(e){setError(errorText(e));setVersion(v=>v+1);}

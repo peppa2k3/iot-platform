@@ -50,6 +50,10 @@ cleanup() {
         docker inspect --format '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' "$id" || true
       done
     done
+    # Sidecar health command uses only local URL/readiness and never includes a credential.
+    for id in $(docker compose ps -aq provisioner 2>/dev/null); do
+      docker inspect --format '{{range .State.Health.Log}}healthcheck exit={{.ExitCode}} output={{.Output}}{{println}}{{end}}' "$id" | sed -E 's/[a-fA-F0-9]{48,}/[redacted hex]/g' || true
+    done
     for svc in mosquitto api provisioner; do
       docker compose logs --no-color --tail 20 "$svc" 2>&1 | python3 -c '
 import os,re,sys

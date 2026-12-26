@@ -48,7 +48,7 @@ async function request(method,body){
     resp=await fetch(config.IOT_PROVISION_URL+'/v1/devices',{
       method,headers:{Authorization:'Bearer '+config.IOT_PROVISION_TOKEN,'Cache-Control':'no-store',
         ...(body?{'Content-Type':'application/json'}:{})},
-      ...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(method==='POST'?45000:8000)
+      ...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(method==='POST'?60000:25000)
     });
     if(!resp.ok){
       try{await resp.body?.cancel();}catch{}
@@ -100,6 +100,7 @@ export async function mutateCredential(op,id,{before=async()=>{},after=async()=>
   try{
     // Invalidate previously known device state before any network mutation
     // which might succeed even if its credential response is lost.
+    if(reading)await reading.catch(()=>{});
     await before();
     const result=(op==='revoke'?revokeResult:credentialResult).safeParse(await request('POST',{op,id}));
     if(!result.success||result.data.device.id!==id||result.data.device.enabled!==(op!=='revoke'))throw unavailable();

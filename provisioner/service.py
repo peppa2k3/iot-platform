@@ -8,6 +8,7 @@ import re
 import secrets
 import socket
 import ssl
+import sys
 import threading
 import time
 
@@ -18,18 +19,43 @@ BACKEND = "backend"
 DEVICE_ROLE = "iot-device"
 ROLES = {MANAGER: "iot-provisioner", BACKEND: "iot-backend"}
 MAX_DEVICES = 16
+CONNECT_TIMEOUT = 5
+READY_TIMEOUT = 6
+REQUEST_TIMEOUT = 6
+PROBE_TIMEOUT = 5
+# Only fixed reason codes reach stderr. Never print broker replies, exception
+# strings, identifiers, user input, URLs, authorization headers, or credentials.
+REASONS = frozenset({
+    "health_ok", "connect_failed", "connect_refused", "subscribe_failed",
+    "ready_timeout", "broker_disconnected", "publish_failed", "response_timeout",
+    "response_invalid", "response_refused", "inventory_shape", "inventory_count",
+    "inventory_role", "inventory_group", "inventory_service_disabled",
+    "inventory_id", "inventory_service_missing", "inventory_verify",
+    "credential_probe_connect", "credential_probe_timeout", "credential_probe_refused",
+    "http_reply_failed", "internal_failure",
+})
+LAST_DIAGNOSTIC = {}
 ID = re.compile(r"[a-z0-9][a-z0-9-]{1,30}[a-z0-9]", re.ASCII)
 HEX = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
 
 class Fault(Exception):
-    def __init__(self, status, code):
-        self.status, self.code = status, code
+    def __init__(self, status, code, reason=None):
+        self.status, self.code, self.reason = status, code, reason
         super().__init__(code)
 
 
-def unavailable():
-    return Fault(503, "broker_unavailable")
+def unavailable(reason="internal_failure"):
+    return Fault(503, "broker_unavailable", reason)
+
+
+def diagnostic(reason):
+    reason = reason if isinstance(reason, str) and reason in REASONS else "internal_failure"
+    now = time.monotonic()
+    minimum_interval = 60 if reason == "health_ok" else 10
+    if now - LAST_DIAGNOSTIC.get(reason, float("-inf")) >= minimum_interval:
+        LAST_DIAGNOSTIC[reason] = now
+        print("iot-provisioner phase=" + reason, file=sys.stderr, flush=True)
 
 
 def valid_id(value):
@@ -57,11 +83,12 @@ class BrokerSession:
         self.failed = threading.Event()
         self.responses = queue.Queue(2)
         self.pending = None
+        self.failure_reason = None
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id=MANAGER, clean_session=True,
                                   protocol=mqtt.MQTTv311,
                                   reconnect_on_failure=False)
-        self.client.connect_timeout = 3
+        self.client.connect_timeout = CONNECT_TIMEOUT
         self.client.username_pw_set(MANAGER, password)
         context = ssl.create_default_context(cafile=ca)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -74,20 +101,25 @@ class BrokerSession:
 
     def on_connect(self, client, userdata, flags, reason, properties):
         if reason.is_failure:
+            self.failure_reason = "connect_refused"
             self.failed.set()
             self.ready.set()
             return
         rc, _ = client.subscribe(RESPONSE, qos=1)
         if rc != self.mqtt.MQTT_ERR_SUCCESS:
+            self.failure_reason = "subscribe_failed"
             self.failed.set()
             self.ready.set()
 
     def on_subscribe(self, client, userdata, mid, reasons, properties):
         if len(reasons) != 1 or reasons[0].is_failure:
+            self.failure_reason = "subscribe_failed"
             self.failed.set()
         self.ready.set()
 
     def on_disconnect(self, client, userdata, flags, reason, properties):
+        if self.failure_reason is None:
+            self.failure_reason = "broker_disconnected"
         self.failed.set()
         self.ready.set()
         try:
@@ -117,14 +149,19 @@ class BrokerSession:
         try:
             rc = self.client.connect(self.host, self.port, keepalive=15)
             if rc != self.mqtt.MQTT_ERR_SUCCESS:
-                raise unavailable()
+                raise unavailable("connect_failed")
             self.client.loop_start()
-            if not self.ready.wait(4) or self.failed.is_set():
-                raise unavailable()
+            if not self.ready.wait(READY_TIMEOUT):
+                raise unavailable("ready_timeout")
+            if self.failed.is_set():
+                raise unavailable(self.failure_reason)
             return self
+        except Fault:
+            self.__exit__(None, None, None)
+            raise
         except Exception:
             self.__exit__(None, None, None)
-            raise unavailable() from None
+            raise unavailable("connect_failed") from None
 
     def __exit__(self, *ignored):
         try:
@@ -141,7 +178,7 @@ class BrokerSession:
                                  client_id=identifier, clean_session=True,
                                  protocol=self.mqtt.MQTTv311,
                                  reconnect_on_failure=False)
-        probe.connect_timeout = 3
+        probe.connect_timeout = CONNECT_TIMEOUT
         probe.username_pw_set(identifier, password)
         probe.tls_set_context(self.context)
 
@@ -152,12 +189,16 @@ class BrokerSession:
         probe.on_connect = connected
         try:
             if probe.connect(self.host, self.port, keepalive=10) != self.mqtt.MQTT_ERR_SUCCESS:
-                raise unavailable()
+                raise unavailable("credential_probe_connect")
             probe.loop_start()
-            if not event.wait(4) or accepted != [True]:
-                raise unavailable()
+            if not event.wait(PROBE_TIMEOUT):
+                raise unavailable("credential_probe_timeout")
+            if accepted != [True]:
+                raise unavailable("credential_probe_refused")
+        except Fault:
+            raise
         except Exception:
-            raise unavailable() from None
+            raise unavailable("credential_probe_connect") from None
         finally:
             try:
                 probe.disconnect()
@@ -166,8 +207,10 @@ class BrokerSession:
                 pass
 
     def request(self, command, **fields):
-        if self.failed.is_set() or self.pending is not None:
-            raise unavailable()
+        if self.failed.is_set():
+            raise unavailable(self.failure_reason)
+        if self.pending is not None:
+            raise unavailable("internal_failure")
         correlation = secrets.token_hex(16)
         self.pending = (command, correlation)
         try:
@@ -176,22 +219,24 @@ class BrokerSession:
                                 "correlationData": correlation, **fields}]}, separators=(",", ":"))
             sent = self.client.publish(CONTROL, payload, qos=1, retain=False)
             if sent.rc != self.mqtt.MQTT_ERR_SUCCESS:
-                raise unavailable()
-            deadline = time.monotonic() + 5
+                raise unavailable("publish_failed")
+            deadline = time.monotonic() + REQUEST_TIMEOUT
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise unavailable()
+                    raise unavailable("response_timeout")
                 reply = self.responses.get(timeout=remaining)
                 if reply is None or self.failed.is_set():
-                    raise unavailable()
+                    raise unavailable(self.failure_reason or "broker_disconnected")
                 if (reply.get("command"), reply.get("correlationData")) != self.pending:
                     continue  # Late duplicate from a completed command.
                 if "error" in reply:
-                    raise unavailable()
+                    raise unavailable("response_refused")
                 return reply.get("data")
-        except (queue.Empty, ValueError, TypeError):
-            raise unavailable() from None
+        except queue.Empty:
+            raise unavailable("response_timeout") from None
+        except (ValueError, TypeError):
+            raise unavailable("response_invalid") from None
         finally:
             self.pending = None
 
@@ -199,35 +244,35 @@ class BrokerSession:
 def parse_clients(data):
     """Fail closed when manager/backend/device role drift or unknown client exists."""
     if not isinstance(data, dict) or type(data.get("totalCount")) is not int:
-        raise unavailable()
+        raise unavailable("inventory_shape")
     rows = data.get("clients")
     if not isinstance(rows, list) or len(rows) != data["totalCount"] or not 2 <= len(rows) <= MAX_DEVICES + 2:
-        raise unavailable()
+        raise unavailable("inventory_count")
     result = {}
     observed = set()
     for row in rows:
         if not isinstance(row, dict):
-            raise unavailable()
+            raise unavailable("inventory_shape")
         identifier = row.get("username")
         if not isinstance(identifier, str) or identifier in observed:
-            raise unavailable()
+            raise unavailable("inventory_id")
         observed.add(identifier)
         expected = ROLES.get(identifier, DEVICE_ROLE)
         roles = row.get("roles")
         if not isinstance(roles, list) or len(roles) != 1 or not isinstance(roles[0], dict) or roles[0].get("rolename") != expected:
-            raise unavailable()
+            raise unavailable("inventory_role")
         if row.get("groups", []) != [] or type(row.get("disabled", False)) is not bool:
-            raise unavailable()
+            raise unavailable("inventory_group")
         enabled = not row.get("disabled", False)
         if identifier in ROLES:
             if not enabled:
-                raise unavailable()
+                raise unavailable("inventory_service_disabled")
         elif valid_id(identifier):
             result[identifier] = enabled
         else:
-            raise unavailable()
+            raise unavailable("inventory_id")
     if not set(ROLES).issubset(observed):
-        raise unavailable()
+        raise unavailable("inventory_service_missing")
     return result
 
 
@@ -279,7 +324,7 @@ class CredentialManager:
             # Read back all roles/accounts and expected enabled state. On timeout,
             # return uncertainty; never retry or fabricate the one-time password.
             if self.list_in(session) != expected:
-                raise unavailable()
+                raise unavailable("inventory_verify")
             result = {"device": {"id": identifier, "enabled": expected[identifier]}}
             if password is not None:
                 session.verify_credential(identifier, password)
@@ -309,14 +354,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, status, data):
         raw = json.dumps(data, separators=(",", ":")).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            return True
+        except OSError:
+            # The caller may have timed out; never attempt another response
+            # or repeat a mutation, and never log the response's contents.
+            diagnostic("http_reply_failed")
+            return False
 
     def send_error(self, code, message=None, explain=None):
         self.reply(code, {"error": "invalid_request"})
@@ -331,15 +383,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/health":
                 self.server.manager.list()
-                self.reply(200, {"ok": True})
+                if self.reply(200, {"ok": True}):
+                    diagnostic("health_ok")
                 return
             self.authorize()
             if self.path != "/v1/devices":
                 raise Fault(404, "not_found")
             self.reply(200, {"devices": self.server.manager.list()})
         except Fault as err:
+            if err.status == 503:
+                diagnostic(err.reason)
             self.reply(err.status, {"error": err.code})
         except Exception:
+            diagnostic("internal_failure")
             self.reply(503, {"error": "broker_unavailable"})
 
     def do_POST(self):
@@ -361,12 +417,18 @@ class Handler(BaseHTTPRequestHandler):
             status, result = self.server.manager.mutate(body["op"], body["id"])
             self.reply(status, result)
         except Fault as err:
+            if err.status == 503:
+                diagnostic(err.reason)
             self.reply(err.status, {"error": err.code})
         except Exception:
+            diagnostic("internal_failure")
             self.reply(503, {"error": "broker_unavailable"})
 
 
 def serve():
+    # Charge the Paho import to container startup rather than the first
+    # health request; the process runs under a small CPU quota.
+    import paho.mqtt.client
     token = os.environ.get("IOT_PROVISION_TOKEN", "")
     password = os.environ.get("IOT_DYNSEC_PASSWORD", "")
     host = os.environ.get("IOT_DYNSEC_HOST", "")

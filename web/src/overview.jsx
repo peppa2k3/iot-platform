@@ -30,16 +30,17 @@ export function HistoryChart({ rows, metric }) {
   </figure>;
 }
 
-export const FILTERS = { all:'Tất cả',online:'Trực tuyến',offline:'Mất kết nối',sensor:'Lỗi cảm biến' };
+export const FILTERS = { all:'Tất cả',online:'Trực tuyến',offline:'Mất kết nối',pending:'Chờ kết nối',sensor:'Lỗi cảm biến' };
 export function FleetSummary({ list, live, health, onHealth }) {
   const connected = list.filter(d=>d.online===true);
-  const counts = { all:list.length, online:connected.length,offline:list.length-connected.length,
+  const pending=list.filter(d=>d.lifecycle==='pending').length;
+  const counts = { all:list.length, online:connected.length,offline:list.filter(d=>d.online!==true&&d.lifecycle!=='pending').length,pending,
     sensor:connected.filter(d=>d.sensorState==='error').length };
   return <section className="summary" aria-label="Tổng quan thiết bị">
     {Object.entries(FILTERS).map(([key,label])=><button key={key} type="button" className={`fleet-tile tile-${key}`}
       disabled={!live && key!=='all'} aria-pressed={health===key} onClick={()=>onHealth(key)}>
       <span>{label}</span><strong>{live || key==='all' ? counts[key] : '—'}</strong>
-      <small>{key==='sensor'?'Có kết nối, lỗi đo':key==='offline'?'Cần kiểm tra kết nối':key==='online'?'Có tín hiệu gần đây':'Tổng thiết bị đã nhận'}</small>
+      <small>{key==='sensor'?'Có kết nối, lỗi đo':key==='offline'?'Cần kiểm tra kết nối':key==='online'?'Có tín hiệu gần đây':key==='pending'?'Chưa nhận tín hiệu lần đầu':'Tổng thiết bị đã nhận'}</small>
     </button>)}
   </section>;
 }

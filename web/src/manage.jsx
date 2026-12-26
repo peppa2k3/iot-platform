@@ -50,11 +50,11 @@ export function Settings({ d }) {
   return (
     <details>
       <summary>Cài đặt thiết bị</summary>
-      <form onSubmit={save}>
-        <input name="name" placeholder="Tên hiển thị" maxLength="40" defaultValue={d.name} />
-        <input name="room" placeholder="Khu vực" maxLength="40" defaultValue={d.room} />
-        <input name="tempMax" type="number" step="0.1" placeholder="Cảnh báo khi trên °C" defaultValue={d.tempMax ?? ''} />
-        <input name="humMax" type="number" step="1" placeholder="Cảnh báo khi trên % ẩm" defaultValue={d.humMax ?? ''} />
+      <form key={JSON.stringify([d.name,d.location,d.room,d.tempMax,d.humMax])} onSubmit={save}>
+        <input name="name" placeholder="Tên hiển thị" maxLength="60" defaultValue={d.name} />
+        <input name="room" placeholder="Khu vực" maxLength="60" defaultValue={d.location??d.room} />
+        <input name="tempMax" type="number" min="-40" max="125" step="0.1" placeholder="Cảnh báo khi trên °C" defaultValue={d.tempMax ?? ''} />
+        <input name="humMax" type="number" min="1" max="100" step="1" placeholder="Cảnh báo khi trên % ẩm" defaultValue={d.humMax ?? ''} />
         <button>Lưu</button>
       </form>
       <small role="status">{msg}</small>

@@ -93,3 +93,17 @@ it('owner account is protected; other-user role change asks confirmation and sel
  await waitFor(()=>expect(logout).toHaveBeenCalledOnce());
  expect(within(passwordForm).getByLabelText('Mật khẩu mới').value).toBe('');
 });
+
+it('pending registration is not offline and cannot be marked commissioned before a heartbeat',async()=>{
+ inventory=[{...row,online:false,lifecycle:'pending'}];renderOwner();
+ await screen.findByText('Chờ kết nối lần đầu');
+ expect(within(board()).getByRole('button',{name:'Đánh dấu hoàn tất cài đặt'}).disabled).toBe(true);
+ expect(within(board()).queryByText('Mất kết nối')).toBeNull();
+});
+
+it('revoked identities still occupy the fleet cap but may be explicitly re-enrolled',async()=>{
+ inventory=Array.from({length:16},(_,i)=>({...row,deviceId:'board-'+i,name:'Bảng '+i,enrollment:i===0?'revoked':'active'}));renderOwner();
+ await screen.findByText(/Đã dùng 16\/16 định danh/);
+ expect(screen.getByRole('button',{name:'Đăng ký',exact:true}).disabled).toBe(true);
+ expect(within(screen.getByRole('region',{name:'board-0'})).getByRole('button',{name:'Cấp lại quyền'}).disabled).toBe(false);
+});

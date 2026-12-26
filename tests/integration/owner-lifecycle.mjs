@@ -15,7 +15,7 @@ const path='/api/owner/devices';
 const id='owner-ci-01', id2='owner-ci-02';
 let owner;
 async function request(url,{method='GET',body,cookie=owner,expected=200,origin=root}={}) {
-  const r=await fetch(root+url,{method,headers:{...(cookie?{cookie}:{}),...(method!=='GET'?{origin,'content-type':'application/json'}:{})},...(method!=='GET'?{body:JSON.stringify(body??{})}:{}),signal:AbortSignal.timeout(65000)});
+  const r=await fetch(root+url,{method,headers:{...(cookie?{cookie}:{}),...(method!=='GET'?{origin,'content-type':'application/json'}:{})},...(method!=='GET'?{body:JSON.stringify(body??{})}:{}),signal:AbortSignal.timeout(125000)});
   assert.equal(r.status,expected,`${method} ${url} status ${r.status}`);
   return r;
 }
@@ -97,6 +97,7 @@ try {
   // First enroll through the real browser, not a mock.
   const context=await browser.newContext({ignoreHTTPSErrors:true});
   const page=await context.newPage();
+  page.setDefaultTimeout(120000);
   await page.goto(root);
   await page.getByPlaceholder('Tài khoản',{exact:true}).fill('iot-admin');
   await page.getByPlaceholder('Mật khẩu',{exact:true}).fill(env.TEST_ADMIN_PASSWORD);
@@ -117,6 +118,9 @@ try {
   assert.ok((await secretField.inputValue())===first.password,'browser one-time credential matches broker response');
   await page.getByRole('button',{name:'Đã lưu an toàn',exact:true}).click();
   await secretField.waitFor({state:'detached'});
+  const pendingCard=page.getByRole('region',{name:id,exact:true});
+  await pendingCard.getByText('Chờ kết nối lần đầu',{exact:true}).waitFor();
+  assert.equal(await pendingCard.getByRole('button',{name:'Đánh dấu hoàn tất cài đặt'}).isEnabled(),false);
   // Secrets must not appear in inventory or DOM after dismissal.
   assert.ok(!JSON.stringify(await list()).includes(first.password));
   assert.ok(!(await page.locator('body').innerText()).includes(first.password));
@@ -175,6 +179,7 @@ try {
   const revokeResponse=page.waitForResponse(r=>r.url()===root+path+'/'+id+'/revoke'&&r.request().method()==='POST');
   await page.getByRole('button',{name:'Xác nhận thu hồi',exact:true}).click();
   assert.ok((await revokeResponse).ok(),'browser revoke succeeds');
+  await card.getByRole('button',{name:'Cấp lại quyền',exact:true}).waitFor();
   await context.close();
   await Promise.race([closeFresh,sleep(12000).then(()=>{if(fresh.connected)throw Error('revocation did not disconnect device')})]);
   await assert.rejects(mqtt(rotated));
@@ -244,7 +249,7 @@ try {
   // typed internal inventory read (not merely a possibly cached API response).
   execFileSync('docker',['compose','exec','-T','api','node','-e',`
 (async()=>{
- const r=await fetch(process.env.IOT_PROVISION_URL+'/v1/devices',{headers:{Authorization:'Bearer '+process.env.IOT_PROVISION_TOKEN},signal:AbortSignal.timeout(12000)});
+ const r=await fetch(process.env.IOT_PROVISION_URL+'/v1/devices',{headers:{Authorization:'Bearer '+process.env.IOT_PROVISION_TOKEN},signal:AbortSignal.timeout(25000)});
  if(!r.ok)process.exit(1);
  const v=await r.json();if(v.devices.length!==16||v.devices.filter(d=>d.enabled).length!==15)process.exit(1);
 })().catch(()=>process.exit(1));`],{stdio:'ignore'});

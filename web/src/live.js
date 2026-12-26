@@ -48,12 +48,13 @@ export const normalize = value => String(value ?? '').normalize('NFD').replace(/
 export function fleetFilter(devices, { search = '', room = '', health = 'all', live = true } = {}) {
   const term = normalize(search);
   return devices.filter(d => {
-    if (!normalize(`${d._id} ${d.name ?? ''} ${d.room ?? ''}`).includes(term)) return false;
+    if (!normalize(`${d._id} ${d.name ?? ''} ${d.room ?? ''} ${d.location ?? ''} ${d.group ?? ''}`).includes(term)) return false;
     if (room === 'unassigned' ? !!d.room?.trim() : room.startsWith('assigned:') && d.room !== room.slice(9)) return false;
     if (health === 'all') return true;
     if (!live) return false; // unknown is not the same thing as offline
     if (health === 'online') return d.online === true;
-    if (health === 'offline') return d.online !== true;
+    if (health === 'offline') return d.online !== true && d.lifecycle!=='pending';
+    if (health === 'pending') return d.lifecycle==='pending';
     if (health === 'sensor') return d.online === true && d.sensorState === 'error';
     return false;
   });

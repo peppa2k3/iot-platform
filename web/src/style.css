@@ -31,7 +31,7 @@ section.off{border-top-color:var(--mute)}
 .connection-banner.disconnected{background:var(--bad-bg);color:var(--bad)}
 .connection-banner small{margin-left:auto;color:inherit}
 .connection-dot{width:10px;height:10px;border-radius:50%;background:currentColor;flex:none}
-.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;background:none;border:none;padding:0}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;background:none;border:none;padding:0}
 button.fleet-tile{display:grid;gap:6px;text-align:left;padding:14px;background:var(--panel);color:var(--ink);border:1px solid var(--border);min-width:0;overflow-wrap:anywhere}
 .fleet-tile strong{font-size:2rem;color:var(--line);font-variant-numeric:tabular-nums}
 .tile-offline strong,.tile-sensor strong{color:var(--bad)}

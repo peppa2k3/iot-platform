@@ -8,6 +8,7 @@ import { config, realDeviceIds } from './config.js';
 import { idSchema, publicDevice } from './protocol.js';
 import { Alert } from './alerts.js';
 import { ownerRoutes } from './owner.js';
+import { deviceLabelSchema } from './device-management.js';
 import { credentialRegistryEnabled, registryReady, registryDevices, isEnrolledDevice } from './provisioner.js';
 import { log, bus } from './core.js';
 import { Device, Telemetry } from './db.js';
@@ -67,10 +68,10 @@ export function createApp(mqttClient, {serveUi=false}={}) {
   }));
   app.patch('/api/devices/:id', allow('device:manage'), wrap(async (req, res) => {
     const { id } = params.parse(req.params);
-    const body = z.object({ name: z.string().trim().max(40), room: z.string().trim().max(40),
+    const body = z.object({ name: deviceLabelSchema, room: deviceLabelSchema,
       tempMax: z.number().min(-40).max(125).nullable(), humMax: z.number().min(1).max(100).nullable() }).partial().strict().refine(x => Object.keys(x).length > 0).parse(req.body);
     if('room' in body)body.location=body.room;
-    const d = await Device.findByIdAndUpdate(id, body, { returnDocument: 'after' }).lean();
+    const d = await Device.findByIdAndUpdate(id, body, { returnDocument: 'after',runValidators:true }).lean();
     if (!d) return res.status(404).json({ error: 'device_not_found' });
     await recordAudit('device.update',req.user.username,id);
     bus.emit('device', d);

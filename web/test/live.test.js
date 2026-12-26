@@ -35,3 +35,11 @@ it('disconnected fleet cannot be mistaken for offline status; search ignores Vie
   expect(fleetFilter(rows,{search:'dieu hoa'})).toEqual(rows);
   expect(fleetFilter(rows,{health:'offline',live:false})).toEqual([]);
 });
+
+it('pending enrollment is not an offline failure, and searchable groups use Vietnamese normalization',()=>{
+ const pending={_id:'new-board',online:false,lifecycle:'pending',group:'Điện tầng 2'};
+ const offline={_id:'old-board',online:false,lifecycle:'offline'};
+ expect(fleetFilter([pending,offline],{health:'offline'})).toEqual([offline]);
+ expect(fleetFilter([pending,offline],{health:'pending'})).toEqual([pending]);
+ expect(fleetFilter([pending,offline],{search:'dien tang 2'})).toEqual([pending]);
+});

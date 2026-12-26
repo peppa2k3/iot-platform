@@ -1,4 +1,7 @@
 import json
+import io
+from contextlib import redirect_stderr
+from unittest.mock import patch, Mock
 import queue
 from types import SimpleNamespace
 from pathlib import Path
@@ -86,6 +89,7 @@ class CredentialTests(unittest.TestCase):
         with self.assertRaises(s.Fault) as cm:
             self.manager.mutate("revoke", "esp-01")
         self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(cm.exception.reason, "inventory_role")
         self.assertEqual(self.broker.calls, ["listClients"])
 
     def test_no_retry_or_password_on_uncertain(self):
@@ -110,6 +114,37 @@ class CorrelationTests(unittest.TestCase):
         msg = SimpleNamespace(topic=s.RESPONSE, retain=False, payload=b'{"responses":[{"command":"listClients","correlationData":"actual","data":{}}]}')
         session.on_message(None,None,msg)
         self.assertEqual(session.responses.get_nowait()["correlationData"], "actual")
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_only_allowlisted_rate_limited_reason_codes(self):
+        stderr = io.StringIO()
+        with patch.dict(s.LAST_DIAGNOSTIC, clear=True), patch.object(s.time, "monotonic", side_effect=[0, 1, 11, 12]), redirect_stderr(stderr):
+            s.diagnostic("response_timeout")
+            s.diagnostic("response_timeout")
+            s.diagnostic("response_timeout")
+            s.diagnostic("raw secret from a hypothetical exception")
+        self.assertEqual(stderr.getvalue().splitlines(), [
+            "iot-provisioner phase=response_timeout",
+            "iot-provisioner phase=response_timeout",
+            "iot-provisioner phase=internal_failure",
+        ])
+
+    def test_response_timeout_distinct_no_retry(self):
+        session = object.__new__(s.BrokerSession)
+        session.failed = threading.Event()
+        session.failure_reason = None
+        session.pending = None
+        session.mqtt = SimpleNamespace(MQTT_ERR_SUCCESS=0)
+        session.client = Mock()
+        session.client.publish.return_value = SimpleNamespace(rc=0)
+        session.responses = Mock()
+        session.responses.get.side_effect = queue.Empty
+        with self.assertRaises(s.Fault) as cm:
+            session.request("listClients", verbose=True)
+        self.assertEqual(cm.exception.reason, "response_timeout")
+        self.assertEqual(session.client.publish.call_count, 1)
+        self.assertIsNone(session.pending)
 
 
 class HttpTests(unittest.TestCase):

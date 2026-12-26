@@ -156,7 +156,8 @@ function Controls({ d, events = emptyRows, epoch, live, can, pc }) {
   };
   return (
     <>
-      {can && d.protocolVersion !== 2 && <small>Thiết bị cũ: chỉ giám sát; cần nâng cấp để điều khiển.</small>}
+      {can && d.lifecycle==='pending' && <small>Đang chờ tín hiệu đầu tiên của phiên đăng ký mới.</small>}
+      {can && d.lifecycle!=='pending' && d.protocolVersion !== 2 && <small>Thiết bị cũ: chỉ giám sát; cần nâng cấp để điều khiển.</small>}
       {can && d.protocolVersion === 2 && d.controlReady !== true && <small>Chưa xác nhận trạng thái đầu ra; tạm khóa điều khiển.</small>}
       {can && d.protocolVersion === 2 && <p className="controls">{targets.filter(t => pc || !momentary(t)).map(t => (
         <button key={t} aria-pressed={momentary(t) ? undefined : d.telemetry?.[t] === true}
@@ -216,11 +217,11 @@ function Device({ d, incoming, events, epoch, live, can, manage, pc }) {
   const controls = <Controls d={d} events={events} epoch={epoch} live={live} can={can} pc={pc} />;
   return (
     <section aria-label={d.name || d._id} className={live && d.online ? '' : 'off'}>
-      <header><div><h2>{d.name || d._id}</h2><small>{d.room || 'Chưa gán khu vực'} · {d._id}</small></div>
-        <span className={`status-pill ${!live?'muted':d.online?'good':'bad'}`}>{!live ? 'Chưa xác minh' : d.online ? 'Trực tuyến' : 'Mất kết nối'}</span></header>
+      <header><div><h2>{d.name || d._id}</h2><small>{d.location || d.room || 'Chưa gán khu vực'} · {d.group?d.group+' · ':''}{d._id}</small></div>
+        <span className={`status-pill ${!live||d.lifecycle==='pending'?'muted':d.online?'good':'bad'}`}>{!live ? 'Chưa xác minh' : d.lifecycle==='pending' ? 'Chờ kết nối lần đầu' : d.online ? 'Trực tuyến' : 'Mất kết nối'}</span></header>
       {Array.isArray(d.telemetry?.tasks) ? controls : <Sensor d={d} incoming={incoming} epoch={epoch} live={live}>{controls}</Sensor>}
       {manage && <Settings d={d} />}
-      <footer className="device-footer"><small>Tín hiệu cuối: {formatTime(d.lastSeen)}</small><small>{Array.isArray(d.telemetry?.tasks) ? 'PC' : 'IoT'} · {d.protocolVersion===2?'Giao thức v2':'Giao thức cũ'}</small></footer>
+      <footer className="device-footer"><small>Tín hiệu cuối: {formatTime(d.lastSeen)}</small><small>{Array.isArray(d.telemetry?.tasks) ? 'PC' : 'IoT'} · {d.lifecycle==='pending'?'Chưa xác minh giao thức':d.protocolVersion===2?'Giao thức v2':'Giao thức cũ'}</small></footer>
     </section>
   );
 }
@@ -256,7 +257,7 @@ export function App({ me, onLogout }) {
       <FleetSummary list={list} live={live} health={health} onHealth={setHealth}/>
       <Alerts version={alertVer} names={names} canAck={live&&me.permissions.includes('device:command')} />
       {list.length > 0 && <div className="toolbar">
-        <div><label htmlFor="device-search">Tìm thiết bị</label><input id="device-search" type="search" placeholder="Tên, mã, khu vực (không cần dấu)" value={search} onChange={e=>setSearch(e.target.value)} /></div>
+        <div><label htmlFor="device-search">Tìm thiết bị</label><input id="device-search" type="search" placeholder="Tên, mã, khu vực, nhóm (không cần dấu)" value={search} onChange={e=>setSearch(e.target.value)} /></div>
         <div><label htmlFor="room-filter">Khu vực</label><select id="room-filter" value={room} onChange={e=>setRoom(e.target.value)}>
           <option value="">Tất cả khu vực</option>{rooms.map(r=><option key={r} value={`assigned:${r}`}>{r}</option>)}
           <option value="unassigned">Chưa gán khu vực</option>

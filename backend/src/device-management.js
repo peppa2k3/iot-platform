@@ -4,10 +4,10 @@ import { idSchema } from './protocol.js';
 import { bus } from './core.js';
 import { recordAudit } from './audit.js';
 
-const label = z.string().trim().max(60).refine(s=>!/[\u0000-\u001f\u007f]/.test(s), 'No control characters');
+export const deviceLabelSchema = z.string().trim().max(60).refine(s=>!/[\u0000-\u001f\u007f]/.test(s), 'No control characters');
 export const metadataSchema = z.object({
-  name: label.refine(s=>s.length>0, 'Name required'),
-  location: label, group: label, commissioned: z.boolean(),
+  name: deviceLabelSchema.refine(s=>s.length>0, 'Name required'),
+  location: deviceLabelSchema, group: deviceLabelSchema, commissioned: z.boolean(),
 }).partial().strict().refine(v=>Object.keys(v).length>0, 'At least one metadata field required');
 
 const fail = (status,code) => Object.assign(new Error(code), {status,code});

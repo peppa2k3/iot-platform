@@ -6,5 +6,5 @@ RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requireme
 COPY service.py .
 USER 10001:10001
 EXPOSE 8091
-HEALTHCHECK --interval=30s --timeout=15s --retries=3 CMD ["python3","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health',timeout=12).read()"]
+HEALTHCHECK --interval=30s --timeout=28s --start-period=60s --retries=3 CMD ["wget","-q","-T","22","-O","/dev/null","http://127.0.0.1:8091/health"]
 CMD ["python3","-I","-B","/app/service.py"]
