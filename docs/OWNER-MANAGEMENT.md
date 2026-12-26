@@ -21,7 +21,8 @@ Production v1.3 chỉ chuyển sang v1.4 sau kiểm thử, xác nhận và migra
    chưa có heartbeat hợp lệ nằm ở trạng thái pending; không có cảnh báo offline
    giả. Metadata/cài đặt hoàn tất là ghi chú onboarding, **không cấp quyền kích
    hoạt phần cứng**. Chức năng điều khiển chỉ theo khả năng thực sự được firmware
-   báo, phiên mới, trạng thái tươi và vai trò cho phép. Không có tác vụ shell/PC
+   báo, phiên mới, trạng thái tươi và vai trò cho phép. Managed mode yêu cầu
+   giao thức v2; firmware v1 cũ phải được nâng cấp trước migration. Không có tác vụ shell/PC
    trong production.
 5. **Đổi mật khẩu** ngắt phiên cũ và trả mật khẩu mới sau khi broker đã xác thực
    nó. **Thu hồi** vô hiệu credential và ngắt phiên; lưu metadata/lịch sử để audit.
@@ -59,7 +60,8 @@ Production v1.3 chỉ chuyển sang v1.4 sau kiểm thử, xác nhận và migra
 MQTT/Mongo thật). Workflow `Owner-managed IoT qualification` dùng Docker
 cô lập có Mosquitto Dynamic Security, CA thật, Mongo, browser UI và MQTT
 simulator, kiểm tra quyền, bảo toàn credential legacy, đăng ký, rotation,
-revocation, restart, backup/restore, DNS collision và giới hạn tài nguyên.
+revocation, lệnh chưa xác nhận, lỗi registry, phục hồi, đủ 16 định danh, restart,
+backup/restore, DNS collision và giới hạn tài nguyên.
 Không dùng ESP32 vật lý, không gửi lệnh lên VPS hoặc xuất secrets.
 
 Chạy thử trên **checkout disposable** sạch, không có `.env`, cert, passwd hoặc

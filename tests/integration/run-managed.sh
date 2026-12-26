@@ -43,6 +43,26 @@ cleanup() {
   trap - EXIT
   [[ -z "${proxy_pid:-}" ]] || kill "$proxy_pid" 2>/dev/null || true
   [[ -z "${tlsdir:-}" ]] || rm -r -- "$tlsdir"
+  if ((code != 0)); then
+    # No raw inspect/env, dynsec JSON, broker payload, or config dump.
+    for svc in mongo mosquitto api provisioner; do
+      for id in $(docker compose ps -aq "$svc" 2>/dev/null); do
+        docker inspect --format '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' "$id" || true
+      done
+    done
+    for svc in mosquitto api provisioner; do
+      docker compose logs --no-color --tail 20 "$svc" 2>&1 | python3 -c '
+import os,re,sys
+secrets=[v for k,v in os.environ.items() if ("PASSWORD" in k or "TOKEN" in k or "SECRET" in k) and len(v)>=8]
+for line in sys.stdin:
+    for value in secrets: line=line.replace(value,"[REDACTED]")
+    if re.search(r"(password|private key|authorization|access.token|credential.*[{:])",line,re.I):
+        print("[redacted potentially sensitive log line]")
+        continue
+    print(re.sub(r"(?i)[a-f0-9]{48,}","[redacted hex]",line),end="")
+' || true
+    done
+  fi
   docker compose ps || true
   docker compose down -v --remove-orphans || true
   docker network rm "$TRAEFIK_NETWORK" >/dev/null 2>&1 || true

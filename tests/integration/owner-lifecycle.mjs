@@ -34,6 +34,21 @@ async function mqtt(credentials) {
   return connectAsync(env.TEST_MQTT_URL,{ca,servername:'iot.techreview.io.vn',rejectUnauthorized:true,clean:true,reconnectPeriod:0,connectTimeout:5000,username:credentials.username,password:credentials.password,protocolVersion:4});
 }
 const clients=new Set();
+const heartbeatTimers=new Set();
+function heartbeat(client,deviceId,session){
+  let running=false;
+  const timer=setInterval(async()=>{
+    if(running||!client.connected)return;
+    running=true;
+    try{await report(client,deviceId,session)}catch{/* disconnected fixture; assertions check link */}
+    finally{running=false;}
+  },2000);
+  heartbeatTimers.add(timer);
+  const stop=()=>{clearInterval(timer);heartbeatTimers.delete(timer)};
+  client.once('close',stop);
+  return stop;
+}
+
 async function connect(credentials) {const c=await mqtt(credentials);clients.add(c);return c;}
 async function report(c,deviceId,session=randomUUID()) {
   await c.publishAsync(`iot/${deviceId}/status`,JSON.stringify({online:true,protocolVersion:2,bootId:session,sensorState:'ok'}),{qos:1,retain:true});
@@ -77,7 +92,7 @@ try {
   const fingerprint=new X509Certificate(ca).fingerprint256.replaceAll(':','').toLowerCase();
   assert.equal(onboarding.caFingerprint.replaceAll(':','').replace(/^sha256/i,'').toLowerCase(),fingerprint);
   const legacy=await connect({username:'legacy-ci-01',password:env.TEST_LEGACY_PASSWORD});
-  await report(legacy,'legacy-ci-01');
+  const legacySession=await report(legacy,'legacy-ci-01'); heartbeat(legacy,'legacy-ci-01',legacySession);
   await wait(async()=> (await item('legacy-ci-01'))?.online,'preserved legacy $7$ credential');
   // First enroll through the real browser, not a mock.
   const context=await browser.newContext({ignoreHTTPSErrors:true});
@@ -111,7 +126,7 @@ try {
   const second=credential(await secondResponse.json(),id2);
   assert.ok(first.password!==second.password,'unique credential per identity');
   const a=await connect(first), b=await connect(second);
-  const session=await report(a,id); await report(b,id2);
+  const session=await report(a,id); heartbeat(a,id,session); const secondSession=await report(b,id2); heartbeat(b,id2,secondSession);
   await wait(async()=> (await item(id))?.online,'owner-enrolled observed telemetry');
   await wait(async()=> (await(await request('/api/devices')).json()).some(d=>d._id===id&&d.controlReady),'fresh reported capabilities');
   await a.subscribeAsync(`iot/${id}/cmd`,{qos:1});
@@ -129,6 +144,10 @@ try {
   assert.equal((await item(id2)).online,true);
   await request(path+'/'+id,{method:'PATCH',body:{name:'Updated CI name',location:'CI floor',group:'CI group 2'}});
   assert.equal((await item(id)).name,'Updated CI name');
+  // Pending work is invalidated before the credential changes and cannot
+  // accept a stale ACK from the old MQTT session after rotation.
+  const pending=await(await request('/api/devices/'+id+'/commands',{method:'POST',expected:202,body:{target:'led',state:false}})).json();
+  await wait(()=>commands.some(c=>c.id===pending._id),'pending synthetic command delivery');
   const closeA=new Promise(resolve=>a.once('close',resolve));
   const card=page.getByRole('region',{name:id,exact:true});
   await card.getByRole('button',{name:'Đổi mật khẩu',exact:true}).click();
@@ -142,7 +161,12 @@ try {
   await Promise.race([closeA,sleep(12000).then(()=>{if(a.connected)throw Error('rotation did not disconnect old device')})]);
   await assert.rejects(mqtt(first));
   const fresh=await connect(rotated);
-  await report(fresh,id);
+  const rotatedSession=await report(fresh,id); heartbeat(fresh,id,rotatedSession);
+  await wait(async()=> (await(await request('/api/devices/'+id+'/commands')).json()).some(c=>c._id===pending._id&&c.status==='interrupted'),'rotation interrupts pending command');
+  await fresh.publishAsync(`iot/${id}/ack`,JSON.stringify({id:pending._id,bootId:session,ok:true,state:false}),{qos:1});
+  await sleep(300);
+  assert.equal((await(await request('/api/devices/'+id+'/commands')).json()).find(c=>c._id===pending._id).status,'interrupted');
+
   await wait(async()=> (await item(id))?.online,'rotated credential report');
   assert.ok(!JSON.stringify(await list()).includes(rotated.password));
   assert.equal(b.connected,true,'rotation must not disrupt other device');
@@ -166,11 +190,24 @@ try {
   await wait(async()=>{try{return (await fetch(root+'/api/health',{signal:AbortSignal.timeout(2000)})).ok}catch{return false}},'stack restart ready',90000);
   await assert.rejects(mqtt(rotated));
   const after=await connect(second);
-  await report(after,id2);
+  const afterSession=await report(after,id2); heartbeat(after,id2,afterSession);
   await wait(async()=> (await item(id2))?.online,'valid enrolled credential reconnect');
   assert.equal((await item(id)).enrollment,'revoked');
   assert.equal((await item(id)).name,'Updated CI name');
   assert.ok(!JSON.stringify(await list()).includes(second.password));
+  // Registry outage must not leave a previously valid device controllable.
+  execFileSync('docker',['compose','stop','provisioner'],{stdio:'ignore'});
+  try{
+    await wait(async()=>{try{const r=await fetch(root+'/api/health',{signal:AbortSignal.timeout(5000)}); return r.status===503&&(await r.json()).credentials===false}catch{return false}},'credential outage fail-closed',45000);
+    assert.equal((await(await request(path)).json()).managementAvailable,false);
+    await request('/api/devices/'+id2+'/commands',{method:'POST',expected:404,body:{target:'led',state:false}});
+    assert.ok(!(await(await request('/api/devices')).json()).some(d=>d._id===id2),'stale registry cannot expose active device');
+  }finally{
+    execFileSync('docker',['compose','start','provisioner'],{stdio:'ignore'});
+  }
+  await wait(async()=>{try{const r=await fetch(root+'/api/health',{signal:AbortSignal.timeout(5000)});return r.ok&&(await r.json()).credentials===true}catch{return false}},'credential sidecar recovered',90000);
+  await wait(async()=> (await item(id2))?.online,'live enrolled device resumes after registry recovery');
+  console.log('PASS: credential registry outage fails closed and recovers without rotating valid credentials');
   // Owner may reset a user password, change role and revoke sessions.
   const reset=randomBytes(24).toString('hex');
   await request('/api/owner/users/owner-test-viewer/password',{method:'POST',body:{password:reset}});
@@ -191,9 +228,66 @@ try {
   await request('/api/auth/login',{cookie:null,method:'POST',expected:401,body:{username:'iot-admin',password:env.TEST_ADMIN_PASSWORD}});
   owner=await login('iot-admin',newOwnerPassword);
   assert.equal((await item(id)).enrollment,'revoked');
+  // Boundary test: 3 prior device slots include one revoked identity. Use
+  // max-length IDs so the real verbose native listClients response is largest.
+  const boundaryClients=[];
+  for(let i=0;i<13;i++){
+    if(i===8)await sleep(61000); // API credentialBudget 12 writes/min
+    const boundaryId='fleet-ci-'+String(i).padStart(23,'0');
+    const issue=credential(await(await request(path,{method:'POST',expected:201,body:{deviceId:boundaryId}})).json(),boundaryId);
+    const peer=await connect(issue);
+    boundaryClients.push({peer,id:boundaryId});
+  }
+  const legacyAgain=await connect({username:'legacy-ci-01',password:env.TEST_LEGACY_PASSWORD});
+  const secondAgain=await connect(second);
+  // All 15 enabled identities now have a real TLS session. Force the real
+  // typed internal inventory read (not merely a possibly cached API response).
+  execFileSync('docker',['compose','exec','-T','api','node','-e',`
+(async()=>{
+ const r=await fetch(process.env.IOT_PROVISION_URL+'/v1/devices',{headers:{Authorization:'Bearer '+process.env.IOT_PROVISION_TOKEN},signal:AbortSignal.timeout(12000)});
+ if(!r.ok)process.exit(1);
+ const v=await r.json();if(v.devices.length!==16||v.devices.filter(d=>d.enabled).length!==15)process.exit(1);
+})().catch(()=>process.exit(1));`],{stdio:'ignore'});
+  const boundary=await(await request(path)).json();
+  assert.equal(boundary.managementAvailable,true);
+  assert.equal(boundary.devices.filter(d=>d.enrollment==='active'||d.enrollment==='revoked').length,16);
+  assert.equal(boundary.devices.filter(d=>d.enrollment==='revoked').length,1);
+  const overflow=await(await request(path,{method:'POST',expected:409,body:{deviceId:'fleet-ci-overflow'}})).json();
+  assert.equal(overflow.error,'device_credential_conflict');
+  // Readiness proves the native verbose listClients response passed the
+  // broker's real packet cap and strict role/account parser at 16 slots.
+  const health=await(await request('/api/health')).json();
+  assert.equal(health.credentials,true);
+  // All 13 issued identities independently authenticate simultaneously. Test
+  // subscription isolation using ordinary synthetic device credentials only.
+  const peer=boundaryClients[0].peer;
+  const own=await peer.subscribeAsync('iot/'+boundaryClients[0].id+'/cmd',{qos:1});
+  assert.equal(own[0].qos,1);
+  try {
+    const denied=await peer.subscribeAsync('iot/'+boundaryClients[1].id+'/cmd',{qos:1});
+    assert.ok(denied.every(x=>x.qos===128),'foreign device command subscription denied');
+  } catch(e) {
+    // MQTT.js also rejects a SUBACK denial; no connection or transport errors
+    // may be silently classified as successful ACL enforcement.
+    assert.match(String(e.message),/subscribe|128|not authorized/i);
+    assert.equal(peer.connected,true,"broker denied the subscription without a transport failure");
+  }
+  // A revoked slot can be explicitly re-enabled without allocating a 17th
+  // identity. The previous credential stays invalid.
+  const restored=credential(await(await request(path+'/'+id+'/rotate',{method:'POST',body:{}})).json(),id);
+  await assert.rejects(mqtt(rotated));
+  const revived=await connect(restored);await report(revived,id);
+  await wait(async()=> (await item(id))?.online,'explicit re-enrollment with new credential');
+  assert.equal((await list()).filter(d=>d.enrollment==='active'||d.enrollment==='revoked').length,16);
+  await request(path+'/'+id+'/revoke',{method:'POST',body:{}});
+  await assert.rejects(mqtt(restored));
+  await legacyAgain.endAsync(true);await secondAgain.endAsync(true);
+  await Promise.allSettled(boundaryClients.map(({peer})=>peer.endAsync(true)));
+  console.log('PASS: full 16-slot fleet including revoked identity, 17th refused, native packet limit, real TLS and topic ACL');
   console.log('PASS: user reset, role/active change, token revocation and owner password persistence after restart');
   console.log('PASS: real owner browser enrollment, TLS, owner-only authorization, independent credentials, ACL, metadata, rotation/revocation disconnect and persistence');
 } finally {
+  for(const timer of heartbeatTimers)clearInterval(timer);
   await Promise.allSettled([...clients].map(c=>c.endAsync(true)));
   await browser.close();
 }
