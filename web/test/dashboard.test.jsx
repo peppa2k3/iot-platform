@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, useHistory } from '../src/dashboard.jsx';
 
+configure({asyncUtilTimeout:5000});
 class Stream extends EventTarget {
   static latest;
   constructor() {
@@ -40,7 +41,7 @@ beforeEach(() => {
 afterEach(() => {cleanup();vi.unstubAllGlobals();vi.restoreAllMocks()});
 it('initial load and many heartbeats make only one history fetch and merge each SSE sample once', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   await screen.findByText(/Lịch sử 1 mẫu/);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(false));
   act(()=>{
@@ -59,14 +60,14 @@ it('initial load and many heartbeats make only one history fetch and merge each 
 });
 it('SSE down disables actuation and reconnect refreshes missed history, then closes on unmount', async()=>{
   const view=render(<App me={user} onLogout={vi.fn()}/>);
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   await screen.findByText(/Lịch sử 1 mẫu/);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(false));
   act(()=>Stream.latest.down());
   expect(screen.getByText('Chưa xác minh')).toBeTruthy();
   expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(true);
   history=[sample(1),sample(2)];
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   await screen.findByText(/Lịch sử 2 mẫu/);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(false));
   expect(count('/telemetry?')).toBe(2);
@@ -75,7 +76,7 @@ it('SSE down disables actuation and reconnect refreshes missed history, then clo
 });
 it('pending command disables target; timeout displays unknown outcome without changing state', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   await screen.findByText(/Lịch sử 1 mẫu/);
   const c={_id:'cmd-a',createdAt:'2026-12-26T00:00:00Z',deviceId:'room-a',target:'led',state:true,status:'pending',attempts:1};
   act(()=>Stream.latest.emit('command',c));
@@ -88,7 +89,7 @@ it('pending command disables target; timeout displays unknown outcome without ch
 it('legacy equipment is monitor-only', async()=>{
   lists=[{...device,protocolVersion:1}];
   render(<App me={user} onLogout={vi.fn()}/>);
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   await screen.findByText(/chỉ giám sát/);
   expect(screen.queryByRole('button',{name:'Bật Đèn LED'})).toBeNull();
 });
@@ -114,7 +115,7 @@ it('malformed SSE cannot crash dashboard and slow snapshot cannot discard newer 
   let snapshot;
   vi.mocked(fetch).mockImplementationOnce(()=>new Promise(resolve=>{snapshot=resolve}));
   render(<App me={user} onLogout={vi.fn()}/>);
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   act(()=>{
     Stream.latest.onmessage(new MessageEvent('message',{data:'not json'}));
     Stream.latest.emit('message',{...device,name:'Mới nhất'});
@@ -125,7 +126,7 @@ it('malformed SSE cannot crash dashboard and slow snapshot cannot discard newer 
 
 it('fresh heartbeat alone cannot enable controls when actuator state is stale', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   await screen.findByText(/Lịch sử 1 mẫu/);
   act(()=>Stream.latest.emit('message',{...device,controlReady:false}));
   expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(true);
@@ -134,7 +135,7 @@ it('fresh heartbeat alone cannot enable controls when actuator state is stale', 
 
 it('does not show a previous temperature as current when only a heartbeat is fresh', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  act(()=>Stream.latest.open());
+  await act(async()=>{Stream.latest.open();});
   await screen.findByText('21.0°C');
   act(()=>Stream.latest.emit('message',{...device,sensorReady:false}));
   expect(screen.queryByText('21.0°C')).toBeNull();

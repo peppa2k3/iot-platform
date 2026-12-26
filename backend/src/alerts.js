@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { config } from './config.js';
+import { isFresh } from './protocol.js';
 import { log, bus } from './core.js';
 
 const schema = new mongoose.Schema({
@@ -34,7 +35,7 @@ async function set(d, type, bad, clear, value) {
       telegram(`⚠️ ${d.name || d._id}: ${TEXT[type]}${value == null ? '' : ` (${value})`}`);
     } catch (e) { if (e.code !== 11000) throw e; }
   } else if (clear) {
-    const a = await Alert.findOneAndUpdate(key, { open: false, resolvedAt: new Date() }, { new: true }).lean();
+    const a = await Alert.findOneAndUpdate(key, { open: false, resolvedAt: new Date() }, { returnDocument: 'after' }).lean();
     if (a) { bus.emit('alert', a); telegram(`✅ ${d.name || d._id}: hết ${TEXT[type].toLowerCase()}`); }
   }
 }
@@ -44,9 +45,11 @@ async function evaluate(d) {
   // PC tắt là bình thường: không cảnh báo mất kết nối
   const pc = !!d.telemetry?.tasks;
   await set(d, 'offline', !pc && d.online === false, pc || d.online === true);
+  const currentSample = d.online && d.sensorState === 'ok' && !!d.reportEpoch && d.reportEpoch === d.presenceEpoch
+    && isFresh(d.lastTelemetryAt, Date.now(), config.OFFLINE_AFTER_SEC * 1000);
   for (const [type, max, value, gap] of [['temp_high', d.tempMax, d.telemetry?.temperature, 1], ['hum_high', d.humMax, d.telemetry?.humidity, 5]]) {
     if (max == null) await set(d, type, false, true);
-    else if (d.online && d.sensorState === 'ok' && value != null) await set(d, type, value > max, value <= max - gap, value);
+    else if (currentSample && value != null) await set(d, type, value > max, value <= max - gap, value);
   }
 }
 export async function startAlerts() {

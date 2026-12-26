@@ -42,6 +42,7 @@ export function canActuate(d, target, epoch, now, ms) {
   if (d.reportEpoch!==epoch || !isFresh(d.lastReportAt,now,ms)) return 'state_unknown';
   const t=d.telemetry;
   if (PC_TASK.test(target)) return t?.tasks?.includes(target) ? null:'unsupported';
+  if (target==='wake') return !t?.tasks && t?.wake===true ? null:'unsupported';
   return !t?.tasks && typeof t?.[target]==='boolean' ? null:'unsupported';
 }
 export function publicDevice(row, epoch, now, ms) {

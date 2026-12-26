@@ -156,7 +156,7 @@ void publishHealth() {
   // physical relay/toggle position cannot be independently sensed here.
   for (auto& o : outputs) doc[o.name] = o.on;
 #ifdef WOL_MAC
-  doc["wake"] = false;
+  doc["wake"] = true;  // capability only; never interpreted as current PC power
 #endif
   char buf[512];
   if (measureJson(doc) < sizeof buf) {

@@ -83,6 +83,18 @@ inline int findRecord(const Record* slots, size_t count, const char* id) {
     if (slots[i].magic == RECORD_MAGIC && std::strcmp(slots[i].id, id) == 0) return static_cast<int>(i);
   return -1;
 }
+// Same-target order is determined by durable issuance time, not MQTT
+// delivery order. Include pending/unknown/failed intents: their effects may
+// have happened. The grace period exceeds maximum TTL, so any newer record
+// relevant to an older still-valid command remains available.
+inline bool superseded(const Record* slots, size_t count, const Record& record) {
+  for (size_t i = 0; i < count; ++i) {
+    const auto& prior = slots[i];
+    if (prior.magic == RECORD_MAGIC && prior.target == record.target &&
+        std::strcmp(prior.session, record.session) == 0 && prior.issued >= record.issued) return true;
+  }
+  return false;
+}
 // Never evict an active/unexpired command to make room for new actuation.
 inline int freeSlot(const Record* slots, size_t count, uint64_t now) {
   for (size_t i = 0; i < count; ++i)
@@ -114,6 +126,7 @@ Result dispatch(Record* slots, size_t count, bool journalReady, Record record,
     if (!sameCommand(old, record)) return {false, "id_conflict", -1};
     return recordResult(old);
   }
+  if (superseded(slots, count, record)) return {false, "superseded", -1};
   const int slot = freeSlot(slots, count, now);
   if (slot < 0) return {false, "journal_full", -1};
   record.outcome = Outcome::Pending;

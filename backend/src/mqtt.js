@@ -11,7 +11,7 @@ async function handleStatus(id,data,epoch,at) {
   if(!data.online) {
     // Only a live last-will matching the current connection may mark a device down.
     const d=await Device.findOneAndUpdate({_id:id,presenceEpoch:epoch,...(v===2?{bootId:data.bootId}:{protocolVersion:{$ne:2}})},
-      {$set:{online:false}},{new:true}).lean();
+      {$set:{online:false}},{returnDocument:'after'}).lean();
     if(d)bus.emit('device',d);
     return;
   }
@@ -21,7 +21,7 @@ async function handleStatus(id,data,epoch,at) {
   const set={online:true,lastSeen:at,presenceEpoch:epoch,protocolVersion:v,
     ...(v===2?{bootId:data.bootId,sensorState:data.sensorState??'unknown'}:{})};
   if(changed) Object.assign(set,{telemetry:{},lastReportAt:null,reportEpoch:null,lastTelemetryAt:null});
-  const d=await Device.findByIdAndUpdate(id,{$set:set},{new:true,upsert:true}).lean();
+  const d=await Device.findByIdAndUpdate(id,{$set:set},{returnDocument:'after',upsert:true}).lean();
   if(v===2 && changed) await interruptOldSession(id,data.bootId);
   bus.emit('device',d);
 }
@@ -31,12 +31,12 @@ async function handleReport(id,data,epoch,at) {
   const set={telemetry,online:true,presenceEpoch:epoch,reportEpoch:epoch,lastReportAt:at,lastSeen:at,
     sensorState:sensorState??(sample?'ok':'unknown'),...(sample||data.tasks?{lastTelemetryAt:at}:{})};
   if(protocolVersion===2) {
-    d=await Device.findOneAndUpdate({_id:id,bootId,online:true,presenceEpoch:epoch,protocolVersion:2},{$set:set},{new:true}).lean();
+    d=await Device.findOneAndUpdate({_id:id,bootId,online:true,presenceEpoch:epoch,protocolVersion:2},{$set:set},{returnDocument:'after'}).lean();
   } else {
     // Older devices remain visible, but can never downgrade or control an enrolled v2 device.
     const before=await Device.findById(id).select('protocolVersion').lean();
     if(before?.protocolVersion===2)return;
-    d=await Device.findByIdAndUpdate(id,{$set:{...set,protocolVersion:1}},{new:true,upsert:true}).lean();
+    d=await Device.findByIdAndUpdate(id,{$set:{...set,protocolVersion:1}},{returnDocument:'after',upsert:true}).lean();
   }
   if(!d)return;
   if(sample) {
@@ -48,7 +48,7 @@ async function handleReport(id,data,epoch,at) {
 async function markOffline(filter) {
   // Batches keep a catch-up sweep from allocating the full fleet on startup.
   for (const d of await Device.find({...filter,online:true}).select('_id').limit(256).lean()){
-    const u=await Device.findOneAndUpdate({_id:d._id,...filter,online:true},{online:false},{new:true}).lean();
+    const u=await Device.findOneAndUpdate({_id:d._id,...filter,online:true},{online:false},{returnDocument:'after'}).lean();
     if(u)bus.emit('device',u);
   }
 }

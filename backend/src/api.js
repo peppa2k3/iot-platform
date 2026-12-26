@@ -45,7 +45,7 @@ export function createApp(mqttClient) {
     const { id } = params.parse(req.params);
     const body = z.object({ name: z.string().trim().max(40), room: z.string().trim().max(40),
       tempMax: z.number().min(-40).max(125).nullable(), humMax: z.number().min(1).max(100).nullable() }).partial().strict().refine(x => Object.keys(x).length > 0).parse(req.body);
-    const d = await Device.findByIdAndUpdate(id, body, { new: true }).lean();
+    const d = await Device.findByIdAndUpdate(id, body, { returnDocument: 'after' }).lean();
     if (!d) return res.status(404).json({ error: 'device_not_found' });
     await recordAudit('device.update',req.user.username,id);
     bus.emit('device', d);
@@ -58,7 +58,7 @@ export function createApp(mqttClient) {
   app.get('/api/alerts', wrap(async (_q, res) => res.json(await Alert.find().sort({ open: -1, openedAt: -1 }).limit(20).lean())));
   app.post('/api/alerts/:id/ack', allow('device:command'), wrap(async (req, res) => {
     const id = z.string().regex(/^[a-f0-9]{24}$/).parse(req.params.id);
-    const al = await Alert.findByIdAndUpdate(id, { ackedBy: req.user.username }, { new: true }).lean();
+    const al = await Alert.findByIdAndUpdate(id, { ackedBy: req.user.username }, { returnDocument: 'after' }).lean();
     if (!al) return res.status(404).json({ error: 'not_found' });
     await recordAudit('alert.ack',req.user.username,id);
     bus.emit('alert', al);

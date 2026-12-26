@@ -30,6 +30,8 @@ jobs:
           cache-dependency-path: ${{ matrix.directory }}/package-lock.json
       - run: npm ci
       - run: npm test
+      - name: Check locked dependency advisories
+        run: npm audit --audit-level=high
       - if: matrix.directory == 'web'
         run: npm run build
   windows-agent:

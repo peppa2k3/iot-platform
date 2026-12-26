@@ -51,21 +51,29 @@ export class CommandJournal {
     try { writeFileSync(fd, JSON.stringify(data)); fsyncSync(fd); }
     finally { closeSync(fd); }
   }
-  prune() {
+  prune(cmd) {
     const files = readdirSync(this.dir).filter(n => /^[0-9a-f-]{36}\.intent\.json$/.test(n));
-    let live = 0;
+    let live = 0, superseded = false;
+    const now = this.clock(), issued = timestamp(cmd.issuedAt);
     for (const n of files) {
       const id = n.slice(0, 36);
       const record = this.read(id, 'intent');
-      if (!record || !Number.isFinite(record.expires)) throw new Error('journal_corrupt');
-      if (record.expires + RETENTION_MS <= this.clock()) {
+      if (!record || !UUID.test(record.bootId ?? '') || !TARGET.test(record.target ?? '') ||
+          record.state !== true || !Number.isFinite(record.issued) || !Number.isFinite(record.expires) ||
+          record.expires <= record.issued || record.expires - record.issued > MAX_TTL_MS) throw new Error('journal_corrupt');
+      if (record.expires + RETENTION_MS <= now) {
         // Remove outcome first. A failure leaves an intent, never a replayable
         // orphan outcome. Multi-instance startup is unsupported.
         rmSync(this.path(id, 'result'), { force: true });
         rmSync(this.path(id, 'intent'), { force: true });
-      } else live++;
+      } else {
+        live++;
+        // Include pending/unknown intents; the operation may already have
+        // occurred. Grace exceeds TTL, keeping newer relevant intents.
+        if (record.bootId === cmd.bootId && record.target === cmd.target && record.issued >= issued) superseded = true;
+      }
     }
-    return live;
+    return { live, superseded };
   }
   claim(cmd) {
     const previous = this.read(cmd.id, 'intent');
@@ -76,7 +84,9 @@ export class CommandJournal {
       if (typeof result?.ok === 'boolean') return result.ok ? { ok: true } : reject(result.error === 'expired' ? 'expired' : 'exec_failed');
       return reject('outcome_unknown');
     }
-    if (this.prune() >= this.maxEntries) return reject('journal_full');
+    const recent = this.prune(cmd);
+    if (recent.superseded) return reject('superseded');
+    if (recent.live >= this.maxEntries) return reject('journal_full');
     try {
       this.write(cmd.id, 'intent', { bootId: cmd.bootId, target: cmd.target, state: cmd.state,
         issued: timestamp(cmd.issuedAt), expires: timestamp(cmd.expiresAt) });

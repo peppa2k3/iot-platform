@@ -32,7 +32,7 @@ function publish(client,c) {
 }
 function signal(c) { bus.emit('command',publicCommand(c)); }
 async function terminal(filter,status,error) {
-  const c=await Command.findOneAndUpdate({...filter,status:'pending'},{$set:{status,doneAt:new Date(),...(error?{error}:{})}},{new:true}).lean();
+  const c=await Command.findOneAndUpdate({...filter,status:'pending'},{$set:{status,doneAt:new Date(),...(error?{error}:{})}},{returnDocument:'after'}).lean();
   if(c){
     await recordAudit('command.'+status,c.user,c.deviceId,{commandId:c._id,target:c.target});
     signal(c);
@@ -95,7 +95,7 @@ export async function retryTick(client) {
     if(d?.bootId && d.bootId!==c.bootId){await terminal(where,'interrupted','session_changed');continue;}
     if(canActuate(d,c.target,client.presenceEpoch,Date.now(),config.OFFLINE_AFTER_SEC*1000)) continue;
     const u=await Command.findOneAndUpdate({...where,status:'pending',sentAt:c.sentAt,expiresAt:{$gt:new Date()}},
-      {$set:{sentAt:new Date()},$inc:{attempts:1}},{new:true}).lean();
+      {$set:{sentAt:new Date()},$inc:{attempts:1}},{returnDocument:'after'}).lean();
     if(u){signal(u);publish(client,u);}
   }
 }

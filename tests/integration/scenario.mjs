@@ -215,6 +215,8 @@ try {
   assert.equal(c.bootId, session);
   await eventually(() => received.some(x => x.id === c._id), 'initial command delivery');
   assert.equal(actuationCount, 1);
+  const competing = await api(deviceUrl+'/commands',{cookie:admin,method:'POST',expected:409,body:{target:'led',state:false}});
+  assert.equal(competing.data.error,'command_pending');
   const first = received.find(x => x.id === c._id);
   assert.ok(Date.parse(first.expiresAt) > Date.now());
   await ack(first, randomUUID()); // cross-session ACK must be ignored

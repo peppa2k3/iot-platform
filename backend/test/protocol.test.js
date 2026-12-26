@@ -42,6 +42,8 @@ test('requires a fresh online session and freshly advertised device-specific cap
 });
 test('PC targets use explicit allowlisted capabilities; momentary OFF is never a valid request',()=>{
   const pc={...live,telemetry:{tasks:['lock']}};
+  assert.equal(canActuate({...live,telemetry:{wake:false}},'wake',epoch,now,ms),'unsupported');
+  assert.equal(canActuate({...live,telemetry:{wake:true}},'wake',epoch,now,ms),null);
   assert.equal(canActuate(pc,'lock',epoch,now,ms),null);assert.equal(canActuate(pc,'relay',epoch,now,ms),'unsupported');
   assert.equal(canActuate(pc,'shutdown',epoch,now,ms),'unsupported');
   assert.ok(commandBody.safeParse({target:'led',state:false}).success);
