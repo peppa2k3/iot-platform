@@ -1,0 +1,9 @@
+user backend
+topic read iot/#
+topic read $SYS/#
+topic write iot/+/cmd
+
+pattern write iot/%u/telemetry
+pattern write iot/%u/status
+pattern write iot/%u/ack
+pattern read iot/%u/cmd

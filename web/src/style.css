@@ -1,0 +1,14 @@
+:root{--bg:#e8eef0;--panel:#fff;--ink:#14323a;--line:#0b7a75;--mute:#5d747a;font-family:"Be Vietnam Pro",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+@media(prefers-color-scheme:dark){:root{--bg:#0f2228;--panel:#17333b;--ink:#e4f1f2;--line:#4fd1c5;--mute:#9bb8bd;color-scheme:dark}}
+main{max-width:960px;margin:auto;padding:16px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+section{background:var(--panel);padding:16px;border-top:4px solid var(--line)}
+section.off{border-color:var(--mute)}
+header,section p{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline}
+section b{font-size:2.4rem;font-variant-numeric:tabular-nums}
+h2{font-size:1.1rem;margin:0} svg{width:100%} polyline{fill:none;stroke:var(--line);stroke-width:2}
+small,[role=status]{color:var(--mute)}
+button{flex:1 1 40%;margin-bottom:8px;margin:0 4px;padding:10px;font:inherit;border:2px solid var(--line);background:none;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--line);color:var(--panel)} button:disabled{opacity:.45;cursor:default}
+ul{padding:0;list-style:none;font-size:.85rem}
+form{display:flex;flex-wrap:wrap;gap:8px}input,select{font:inherit;padding:8px}

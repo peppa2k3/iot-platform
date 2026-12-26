@@ -1,0 +1,1 @@
+{"name":"iot-windows-agent","private":true,"type":"module","scripts":{"start":"node agent.js"},"dependencies":{"mqtt":"^5.10.0"}}

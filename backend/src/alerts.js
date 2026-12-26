@@ -1,0 +1,55 @@
+import mongoose from 'mongoose';
+import { config } from './config.js';
+import { log, bus } from './core.js';
+
+const schema = new mongoose.Schema({
+  deviceId: String, type: String, value: Number, open: { type: Boolean, default: true },
+  openedAt: { type: Date, default: Date.now }, resolvedAt: Date, ackedBy: String,
+}, { versionKey: false });
+schema.index({ deviceId: 1, type: 1 }, { unique: true, partialFilterExpression: { open: true } });
+export const Alert = mongoose.model('Alert', schema);
+
+const TEXT = { temp_high: 'Nhiệt độ cao', hum_high: 'Độ ẩm cao', offline: 'Mất kết nối' };
+
+async function telegram(text) {
+  if (!config.TELEGRAM_BOT_TOKEN || !config.TELEGRAM_CHAT_ID) return;
+  for (let i = 1; i <= 3; i++) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({ chat_id: config.TELEGRAM_CHAT_ID, text }) });
+      if (r.ok) return;
+      log.warn({ status: r.status, i }, 'telegram lỗi');
+    } catch (e) { log.warn({ err: e.name, i }, 'telegram lỗi'); }
+    await new Promise(res => setTimeout(res, 2000 * i));
+  }
+}
+
+async function set(d, type, bad, clear, value) {
+  const key = { deviceId: d._id, type, open: true };
+  if (bad) {
+    try {
+      const a = await Alert.create({ ...key, value });
+      bus.emit('alert', a.toObject());
+      telegram(`⚠️ ${d.name || d._id}: ${TEXT[type]}${value == null ? '' : ` (${value})`}`);
+    } catch (e) { if (e.code !== 11000) throw e; }
+  } else if (clear) {
+    const a = await Alert.findOneAndUpdate(key, { open: false, resolvedAt: new Date() }, { new: true }).lean();
+    if (a) { bus.emit('alert', a); telegram(`✅ ${d.name || d._id}: hết ${TEXT[type].toLowerCase()}`); }
+  }
+}
+
+// trễ (hysteresis) để cảnh báo không bật/tắt liên tục quanh ngưỡng
+async function evaluate(d) {
+  // PC tắt là bình thường: không cảnh báo mất kết nối
+  const pc = !!d.telemetry?.tasks;
+  await set(d, 'offline', !pc && d.online === false, pc || d.online === true);
+  for (const [type, max, value, gap] of [['temp_high', d.tempMax, d.telemetry?.temperature, 1], ['hum_high', d.humMax, d.telemetry?.humidity, 5]]) {
+    if (max == null) await set(d, type, false, true);
+    else if (d.online && value != null) await set(d, type, value > max, value <= max - gap, value);
+  }
+}
+export async function startAlerts() {
+  await Alert.init();
+  bus.on('device', d => evaluate(d).catch(e => log.error({ err: e.message }, 'alert')));
+}

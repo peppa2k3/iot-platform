@@ -1,0 +1,8 @@
+.env
+mosquitto/certs/*
+mosquitto/config/passwd
+firmware/include/secrets.h
+node_modules
+agent/config.json
+agent/ca.crt
+agent/*.log*

@@ -1,0 +1,49 @@
+x-common: &common
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+services:
+  mongo:
+    <<: *common
+    image: mongo:7
+    environment: { MONGO_INITDB_ROOT_USERNAME: iot, MONGO_INITDB_ROOT_PASSWORD: "${MONGO_PASSWORD:?}" }
+    volumes: [mongo:/data/db]
+    healthcheck: { test: ["CMD","mongosh","--quiet","--eval","db.adminCommand('ping')"], interval: 15s, timeout: 10s, retries: 10 }
+  mosquitto:
+    <<: *common
+    image: eclipse-mosquitto:2
+    ports: ["8883:8883"]
+    environment: { MQTT_PASSWORD: "${MQTT_PASSWORD:?}" }
+    volumes: [./mosquitto/config:/mosquitto/config, ./mosquitto/certs:/mosquitto/certs:ro, mqtt:/mosquitto/data]
+    healthcheck: { test: ["CMD-SHELL","mosquitto_sub -u backend -P \"$$MQTT_PASSWORD\" -t '$$SYS/broker/uptime' -C 1 -W 5"], interval: 20s, timeout: 8s, retries: 5 }
+  api:
+    <<: *common
+    build: ./backend
+    environment:
+      MONGO_URL: mongodb://iot:${MONGO_PASSWORD}@mongo:27017/iot?authSource=admin
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      JWT_SECRET: ${JWT_SECRET:?}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      OFFLINE_AFTER_SEC: ${OFFLINE_AFTER_SEC:-30}
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on: { mongo: { condition: service_healthy }, mosquitto: { condition: service_healthy } }
+    healthcheck: { test: ["CMD","wget","-qO-","http://127.0.0.1:3000/api/health"], interval: 15s, timeout: 5s, retries: 5 }
+  web:
+    <<: *common
+    build: ./web
+    depends_on: [api]
+    networks: [default, proxy]
+    healthcheck: { test: ["CMD","wget","-qO-","http://127.0.0.1/healthz"], interval: 30s, timeout: 5s }
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK}
+      traefik.http.routers.iot.rule: Host(`${DOMAIN}`)
+      traefik.http.routers.iot.entrypoints: ${TRAEFIK_ENTRYPOINT}
+      traefik.http.routers.iot.tls.certresolver: ${TRAEFIK_CERTRESOLVER}
+      traefik.http.services.iot.loadbalancer.server.port: "80"
+networks: { proxy: { external: true, name: "${TRAEFIK_NETWORK}" } }
+volumes: { mongo: {}, mqtt: {} }
