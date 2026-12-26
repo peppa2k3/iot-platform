@@ -1,12 +1,18 @@
 # Only for the disposable runner, not the production stack.
 services:
   mongo:
+    networks:
+      default:
+        aliases: [infra-iot-platform-real-v1-mongo-1]
     command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--maxConns", "32"]
     mem_limit: 512m
     cpus: 0.15
     pids_limit: 256
     security_opt: [no-new-privileges:true]
   mosquitto:
+    networks:
+      default:
+        aliases: [infra-iot-platform-real-v1-mosquitto-1]
     mem_limit: 64m
     cpus: 0.10
     pids_limit: 64
@@ -14,7 +20,22 @@ services:
     security_opt: [no-new-privileges:true]
     read_only: true
     ports: !override ['127.0.0.1:18883:8883']
+  # A separate, inert container reproduces generic DNS aliases from
+  # unrelated workloads sharing the reverse-proxy network.
+  dns-collision:
+    image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+    command: ["node","-e","setInterval(()=>{},60000)"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    cpus: 0.05
+    networks:
+      proxy:
+        aliases: [mongo, mosquitto]
   api:
+    networks: [default, proxy]
     image: iot-real-app:test
     mem_limit: 192m
     cpus: 0.20
@@ -29,6 +50,8 @@ services:
       timeout: 5s
       retries: 10
     environment:
+      MONGO_HOST: infra-iot-platform-real-v1-mongo-1
+      MQTT_URL: mqtt://infra-iot-platform-real-v1-mosquitto-1:1883
       PORT: '8080'
       SITE_ORIGIN: https://localhost:18443
       REAL_DEPLOYMENT: 'true'

@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 const hex=n=>randomBytes(n).toString('hex');
-const base={REAL_DEPLOYMENT:'true',SITE_ORIGIN:'https://iot.example.invalid',COOKIE_SECURE:'true',MONGO_HOST:'mongo',MONGO_DB:'iot',MONGO_USER:'iot_app',MONGO_PASSWORD:hex(24),MQTT_URL:'mqtt://mosquitto:1883',MQTT_PASSWORD:hex(24),JWT_SECRET:hex(32),ADMIN_USER:'iot-admin',ADMIN_PASSWORD:hex(24),PC_CONTROL_ENABLED:'false'};
+const base={REAL_DEPLOYMENT:'true',SITE_ORIGIN:'https://iot.example.invalid',COOKIE_SECURE:'true',MONGO_HOST:'infra-iot-platform-real-v1-mongo-1',MONGO_DB:'iot',MONGO_USER:'iot_app',MONGO_PASSWORD:hex(24),MQTT_URL:'mqtt://infra-iot-platform-real-v1-mosquitto-1:1883',MQTT_PASSWORD:hex(24),JWT_SECRET:hex(32),ADMIN_USER:'iot-admin',ADMIN_PASSWORD:hex(24),PC_CONTROL_ENABLED:'false'};
 function check(overrides={}){return spawnSync(process.execPath,['--input-type=module','-e','await import("./src/config.js")'],{cwd:new URL('../',import.meta.url),env:{...base,...overrides},encoding:'utf8'});}
 test('valid deployment config including optional enrollment restriction',()=>{
  assert.equal(check().status,0);assert.equal(check({DEVICE_IDS:'esp32-01,esp32-02'}).status,0);
 });
 test('real config refuses HTTP/insecure cookie, unsafe dependencies, weak or shared secret, default owner, PC actions',()=>{
- for(const bad of [{SITE_ORIGIN:'http://iot.example.invalid'},{COOKIE_SECURE:'false'},{MONGO_USER:'root'},{MONGO_URL:'mongodb://mongo'},{MQTT_URL:'mqtt://evil.invalid'},{ADMIN_PASSWORD:'password'},{ADMIN_PASSWORD:base.MQTT_PASSWORD},{ADMIN_USER:'admin'},{JWT_SECRET:'a'.repeat(64)},{PC_CONTROL_ENABLED:'true'},{DEVICE_IDS:'backend'},{DEVICE_IDS:'esp32-01,esp32-01'}])assert.notEqual(check(bad).status,0,JSON.stringify(bad).replaceAll(base.MQTT_PASSWORD,'REDACTED'));
+ for(const bad of [{SITE_ORIGIN:'http://iot.example.invalid'},{COOKIE_SECURE:'false'},{MONGO_USER:'root'},{MONGO_HOST:'mongo'},{MQTT_URL:'mqtt://mosquitto:1883'},{MONGO_URL:'mongodb://mongo'},{MQTT_URL:'mqtt://evil.invalid'},{ADMIN_PASSWORD:'password'},{ADMIN_PASSWORD:base.MQTT_PASSWORD},{ADMIN_USER:'admin'},{JWT_SECRET:'a'.repeat(64)},{PC_CONTROL_ENABLED:'true'},{DEVICE_IDS:'backend'},{DEVICE_IDS:'esp32-01,esp32-01'}])assert.notEqual(check(bad).status,0,JSON.stringify(bad).replaceAll(base.MQTT_PASSWORD,'REDACTED'));
 });
 
 test('real proxy API: one trusted hop, origin gate before auth, readiness fails without dependencies',()=>{

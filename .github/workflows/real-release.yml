@@ -1,7 +1,7 @@
 name: Real IoT candidate (publish only)
 on:
   push:
-    branches: [deploy/v1.3-real-device]
+    branches: [deploy/v1.3-real-device, deploy/v1.3-isolated-dns]
 permissions:
   contents: read
   packages: write

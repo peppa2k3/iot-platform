@@ -64,3 +64,7 @@ Workflow **IoT CI** biên dịch firmware với example header và chạy Docker
 ## Image staging demo công khai (chỉ đọc)
 
 Nhánh `deploy/v1.2-readonly-demo` đóng gói UI và tiến trình demo độc lập trong `web/Dockerfile.demo`. Image không chứa API điều khiển, MQTT, MongoDB hay thiết bị thật. Chỉ có dữ liệu giả lập; HTTP 8080 nội bộ và `/health`, giữ nguyên chế độ desktop localhost ở trên. Container chạy UID1000, hỗ trợ filesystem read-only, không cần capability hoặc volume. CI kiểm thử image với giới hạn 192 MiB / 0,25 CPU và phát hành theo digest lên GHCR; chỉ triển khai digest đã kiểm thử qua policy staging, không mở trực tiếp cổng ra internet.
+
+### DNS cô lập trong bản real staging
+
+Nhánh `deploy/v1.3-isolated-dns` yêu cầu đúng endpoint nội bộ `MONGO_HOST=infra-iot-platform-real-v1-mongo-1` và `MQTT_URL=mqtt://infra-iot-platform-real-v1-mosquitto-1:1883` ở chế độ REAL_DEPLOYMENT. Tên service ngắn `mongo`, `mosquitto` vẫn dùng khi phát triển. Điều này tránh tên trùng của workload cũ trên mạng Traefik chia sẻ; các service dữ liệu vẫn chỉ ở mạng riêng. CI tạo hai alias trùng giả trên mạng proxy, xác minh DNS chính xác và toàn bộ luồng thực. Không đổi dữ liệu hoặc mật khẩu.

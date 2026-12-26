@@ -66,6 +66,27 @@ certs_before="$(sha256sum mosquitto/certs/*.crt)"
 revision="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 docker build -f Dockerfile.real --label org.opencontainers.image.source=https://github.com/peppa2k3/iot-platform --label "org.opencontainers.image.revision=$revision" -t iot-real-app:test .
 docker compose up -d --no-build --wait --wait-timeout 420
+# Prove the shared network really advertises the misleading aliases, then
+# verify the dual-homed application sees only legitimate IPs for qualified names.
+db_id=$(docker compose ps -q mongo)
+broker_id=$(docker compose ps -q mosquitto)
+decoy_id=$(docker compose ps -q dns-collision)
+db_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$db_id")
+broker_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$broker_id")
+decoy_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$decoy_id")
+docker compose exec -T dns-collision node -e '
+const {lookup}=require("node:dns").promises;const assert=require("node:assert/strict");
+(async()=>{for(const name of ["mongo","mosquitto"])assert.equal((await lookup(name)).address,process.argv[1]);console.log("PASS: conflicting shared-network aliases exist");})().catch(e=>{console.error(e);process.exitCode=1;});
+' "$decoy_ip"
+docker compose exec -T api node -e '
+const {lookup}=require("node:dns").promises;const assert=require("node:assert/strict");
+(async()=>{for(const [name,expected] of [["infra-iot-platform-real-v1-mongo-1",process.argv[1]],["infra-iot-platform-real-v1-mosquitto-1",process.argv[2]]]){
+  assert.deepEqual((await lookup(name,{all:true})).map(x=>x.address),[expected]);
+}
+for(const name of ["mongo","mosquitto"]){console.log("Generic alias",name,(await lookup(name,{all:true})).map(x=>x.address).join(","));}
+console.log("PASS: qualified endpoints resolve only to private services despite misleading shared aliases");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+' "$db_ip" "$broker_ip"
 tlsdir=$(mktemp -d)
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$tlsdir/key.pem" -out "$tlsdir/cert.pem" 2>/dev/null
 export NODE_EXTRA_CA_CERTS="$tlsdir/cert.pem"

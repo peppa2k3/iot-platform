@@ -26,8 +26,8 @@ const env = z.object({
     const issue=(path)=>ctx.addIssue({code:'custom',path:[path],message:'unsafe real deployment configuration'});
     const origin=v.SITE_ORIGIN && URL.canParse(v.SITE_ORIGIN) ? new URL(v.SITE_ORIGIN) : null;
     if(!origin || origin.protocol!=='https:' || origin.origin!==v.SITE_ORIGIN || !v.COOKIE_SECURE)issue('SITE_ORIGIN');
-    if(v.MONGO_URL || v.MONGO_USER!=='iot_app' || v.MONGO_DB!=='iot' || v.MONGO_HOST!=='mongo' || v.MONGO_PORT!==27017)issue('MONGO_HOST');
-    if(v.MQTT_URL!=='mqtt://mosquitto:1883')issue('MQTT_URL');
+    if(v.MONGO_URL || v.MONGO_USER!=='iot_app' || v.MONGO_DB!=='iot' || v.MONGO_HOST!=='infra-iot-platform-real-v1-mongo-1' || v.MONGO_PORT!==27017)issue('MONGO_HOST');
+    if(v.MQTT_URL!=='mqtt://infra-iot-platform-real-v1-mosquitto-1:1883')issue('MQTT_URL');
     const strong=s=>typeof s==='string'&&s.length>=24&&new Set(s).size>=12;
     if(!strong(v.MONGO_PASSWORD))issue('MONGO_PASSWORD');
     if(!strong(v.MQTT_PASSWORD))issue('MQTT_PASSWORD');
