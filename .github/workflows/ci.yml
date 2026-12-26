@@ -52,6 +52,36 @@ jobs:
       - run: npm ci
       # Only a local protocol fixture and injected counters; never invoke actual OS tasks.
       - run: npm test
+  browser-dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Smoke-test viewer-only live demo from command line
+        run: npm run test:demo
+      - name: Verify built dashboard on a real browser and loopback-only fixtures
+        shell: bash
+        run: |
+          chrome="$(command -v google-chrome-stable || command -v google-chrome || true)"
+          if [[ -n "$chrome" ]]; then
+            "$chrome" --version
+            CHROMIUM_PATH="$chrome" npm run test:e2e
+          else
+            npx playwright install --with-deps chromium
+            npm run test:e2e
+          fi
   firmware:
     runs-on: ubuntu-latest
     timeout-minutes: 20

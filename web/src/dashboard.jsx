@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Users, call } from './auth.jsx';
 import { Alerts, Settings } from './manage.jsx';
-import { chartPoints, mergeCommands, mergeHistory, HISTORY_LIMIT } from './live.js';
+import { fleetFilter, mergeCommands, mergeHistory, HISTORY_LIMIT } from './live.js';
+import { FILTERS, FleetSummary, HistoryChart } from './overview.jsx';
 
 const ERR = { device_offline: 'Thiết bị đang mất kết nối', command_pending: 'Lệnh trước chưa xong',
   mqtt_unavailable: 'Máy chủ MQTT gián đoạn', unsupported: 'Chức năng chưa được thiết bị báo hỗ trợ',
@@ -170,34 +171,54 @@ function Controls({ d, events = emptyRows, epoch, live, can, pc }) {
   );
 }
 
-function Sensor({ d, incoming, epoch, live }) {
-  const h = useHistory(d._id, incoming, epoch);
+function Sensor({ d, incoming, epoch, live, children }) {
+  const [minutes, setMinutes] = useState(60);
+  const h = useHistory(d._id, incoming, epoch, minutes);
   const fresh = live && d.online && d.sensorState === 'ok' && d.sensorReady === true;
   const value = (name, digits) => fresh && Number.isFinite(d.telemetry?.[name]) ? d.telemetry[name].toFixed(digits) : '–';
-  const line = chartPoints(h.rows, 'temperature');
   return <>
-    <p><b>{value('temperature', 1)}°C</b><b>{value('humidity', 0)}%</b></p>
-    <small>{fresh ? 'Cảm biến hoạt động' : d.sensorState === 'error' && live && d.online ? 'Lỗi cảm biến' : 'Chưa có dữ liệu cảm biến trực tiếp'}</small>
-    {h.rows.length > 0 && <>
-      <svg viewBox="0 0 300 72" role="img" aria-label="Lịch sử nhiệt độ">{h.rows.length === 1
-        ? <circle cx="150" cy="36" r="3" fill="currentColor" /> : <polyline points={line} />}</svg>
-      <small>Lịch sử {h.rows.length} mẫu · mẫu cuối: {formatTime(h.rows.at(-1).ts)}</small>
-    </>}
-    {h.loading && <p role="status">Đang tải lịch sử…</p>}
-    {h.error && <p role="alert">Không tải được lịch sử. <button onClick={h.reload}>Tải lại</button></p>}
-    {!h.loading && !h.error && !h.rows.length && <small>Chưa có lịch sử đo.</small>}
+    <div className="reading-grid">
+      <div><span>Nhiệt độ hiện tại</span><b>{value('temperature', 1)}<small>°C</small></b></div>
+      <div><span>Độ ẩm hiện tại</span><b>{value('humidity', 0)}<small>%</small></b></div>
+    </div>
+    <div className="sensor-health">
+      <span className={`status-pill ${fresh?'good':d.sensorState==='error'&&live&&d.online?'bad':'muted'}`}>
+        {fresh ? 'Cảm biến hoạt động' : d.sensorState === 'error' && live && d.online ? 'Lỗi cảm biến' : 'Chưa có dữ liệu cảm biến trực tiếp'}
+      </span>
+      <small>Đo hợp lệ cuối: {formatTime(d.lastTelemetryAt)}</small>
+    </div>
+    {children}
+    <details className="history-panel" open>
+      <summary>Lịch sử cảm biến</summary>
+      <label className="range-control">Khoảng thời gian <select aria-label="Khoảng thời gian" value={minutes}
+        onChange={e=>setMinutes(Number(e.target.value))}>
+        <option value={15}>15 phút</option><option value={60}>1 giờ</option><option value={360}>6 giờ</option>
+        <option value={1440}>24 giờ</option><option value={10080}>7 ngày</option><option value={43200}>30 ngày</option>
+      </select></label>
+      {h.loading && <p role="status">Đang tải lịch sử…</p>}
+      {h.error && <p role="alert">Không tải được lịch sử. <button onClick={h.reload}>Tải lại</button></p>}
+      {h.rows.length > 0 && <>
+        <small>Lịch sử {h.rows.length} mẫu · mẫu cuối: {formatTime(h.rows.at(-1).ts)}</small>
+        {h.rows.length===HISTORY_LIMIT && <p className="data-note">Đang hiển thị tối đa 500 mẫu mới nhất trong khoảng này. Dữ liệu cũ hơn chưa được hiển thị.</p>}
+        {h.error && <small>Dữ liệu đang hiển thị có thể chưa đầy đủ.</small>}
+        <HistoryChart rows={h.rows} metric="temperature"/>
+        <HistoryChart rows={h.rows} metric="humidity"/>
+        <small>Đường đứt tại khoảng gián đoạn trên 1 phút; thống kê tính trên mẫu đang hiển thị.</small>
+      </>}
+      {!h.loading && !h.error && !h.rows.length && <small>Chưa có lịch sử đo trong khoảng này.</small>}
+    </details>
   </>;
 }
 
 function Device({ d, incoming, events, epoch, live, can, manage, pc }) {
+  const controls = <Controls d={d} events={events} epoch={epoch} live={live} can={can} pc={pc} />;
   return (
     <section aria-label={d.name || d._id} className={live && d.online ? '' : 'off'}>
-      <header><h2>{d.name || d._id}{d.room && <small> · {d.room}</small>}</h2>
-        <span>{!live ? 'Chưa xác minh' : d.online ? 'Trực tuyến' : 'Mất kết nối'}</span></header>
-      {!Array.isArray(d.telemetry?.tasks) && <Sensor d={d} incoming={incoming} epoch={epoch} live={live} />}
-      <Controls d={d} events={events} epoch={epoch} live={live} can={can} pc={pc} />
+      <header><div><h2>{d.name || d._id}</h2><small>{d.room || 'Chưa gán khu vực'} · {d._id}</small></div>
+        <span className={`status-pill ${!live?'muted':d.online?'good':'bad'}`}>{!live ? 'Chưa xác minh' : d.online ? 'Trực tuyến' : 'Mất kết nối'}</span></header>
+      {Array.isArray(d.telemetry?.tasks) ? controls : <Sensor d={d} incoming={incoming} epoch={epoch} live={live}>{controls}</Sensor>}
       {manage && <Settings d={d} />}
-      <small>Tín hiệu cuối: {formatTime(d.lastSeen)}</small>
+      <footer className="device-footer"><small>Tín hiệu cuối: {formatTime(d.lastSeen)}</small><small>{Array.isArray(d.telemetry?.tasks) ? 'PC' : 'IoT'} · {d.protocolVersion===2?'Giao thức v2':'Giao thức cũ'}</small></footer>
     </section>
   );
 }
@@ -205,20 +226,41 @@ function Device({ d, incoming, events, epoch, live, can, manage, pc }) {
 export function App({ me, onLogout }) {
   const { devices, history, commands, epoch, live, alertVer } = useFleet(onLogout);
   const [search, setSearch] = useState('');
+  const [room, setRoom] = useState('');
+  const [health, setHealth] = useState('all');
   const list = Object.values(devices);
-  const shown = list.filter(d => `${d._id} ${d.name ?? ''} ${d.room ?? ''}`.toLowerCase().includes(search.toLowerCase()));
+  const shown = fleetFilter(list, { search, room, health, live });
+  const rooms = [...new Set(list.map(d=>d.room).filter(room=>room?.trim()))].sort((a,b)=>a.localeCompare(b,'vi'));
   const names = Object.fromEntries(list.map(d => [d._id, d.name]));
+  const reset = () => { setSearch(''); setRoom(''); setHealth('all'); };
   return (
-    <main>
-      <h1>Trạm điều khiển IoT</h1>
-      <p>{me.username} ({me.role}) <button onClick={() => call('/api/auth/logout', 'POST').then(onLogout)}>Đăng xuất</button></p>
+    <main className="dashboard">
+      <div className="topbar">
+        <div><small className="eyebrow">GIÁM SÁT & ĐIỀU KHIỂN</small><h1>Trạm điều khiển IoT</h1></div>
+        <div className="account"><span>{me.username} <small>({me.role})</small></span>{!me.demo&&<button onClick={()=>call('/api/auth/logout','POST').then(onLogout)}>Đăng xuất</button>}</div>
+      </div>
+      {me.demo&&<aside className="demo-banner" aria-label="Chế độ demo"><strong>DEMO · CHỈ ĐỌC</strong><span>Dữ liệu hoàn toàn giả lập. Không có tài khoản thật, không kết nối hay điều khiển thiết bị thật. Số liệu mẫu cập nhật mỗi 5 giây.</span></aside>}
+      <div className={`connection-banner ${live?'connected':'disconnected'}`} role="status"><span className="connection-dot" />
+        {live ? 'Đang nhận dữ liệu trực tiếp' : 'Đang kết nối lại máy chủ…'} <small>{live?'Đã đồng bộ thiết bị':'Tạm khóa điều khiển; không xác minh số liệu hiện tại'}</small>
+      </div>
       {me.permissions.includes('user:manage') && <Users me={me} />}
-      <p role="status">{live ? 'Đang nhận dữ liệu trực tiếp' : 'Đang kết nối lại máy chủ…'}</p>
       {!list.length && (live ? <p>Chưa có thiết bị. Thêm thiết bị bằng scripts/add-device.sh rồi cấp nguồn cho ESP32.</p> : <p>Đang tải danh sách thiết bị.</p>)}
-      <Alerts version={alertVer} names={names} canAck={live && me.permissions.includes('device:command')} />
-      {list.length > 0 && <p><input aria-label="Tìm thiết bị" type="search" placeholder="Tìm theo tên, mã, khu vực" value={search} onChange={e => setSearch(e.target.value)} /> {live ? `${list.filter(d => d.online).length}/${list.length} trực tuyến` : 'Chưa xác minh kết nối'}</p>}
+      <FleetSummary list={list} live={live} health={health} onHealth={setHealth}/>
+      <Alerts version={alertVer} names={names} canAck={live&&me.permissions.includes('device:command')} />
+      {list.length > 0 && <div className="toolbar">
+        <div><label htmlFor="device-search">Tìm thiết bị</label><input id="device-search" type="search" placeholder="Tên, mã, khu vực (không cần dấu)" value={search} onChange={e=>setSearch(e.target.value)} /></div>
+        <div><label htmlFor="room-filter">Khu vực</label><select id="room-filter" value={room} onChange={e=>setRoom(e.target.value)}>
+          <option value="">Tất cả khu vực</option>{rooms.map(r=><option key={r} value={`assigned:${r}`}>{r}</option>)}
+          <option value="unassigned">Chưa gán khu vực</option>
+        </select></div>
+        <div><label htmlFor="health-filter">Trạng thái</label><select id="health-filter" value={health} onChange={e=>setHealth(e.target.value)}>
+          {Object.entries(FILTERS).map(([key,label])=><option key={key} value={key} disabled={!live&&key!=='all'}>{label}</option>)}
+        </select></div>
+        <button onClick={reset}>Xóa lọc</button>
+      </div>}
+      <div className="section-heading"><h2>Thiết bị</h2><small aria-live="polite">{shown.length}/{list.length} thiết bị hiển thị</small></div>
       <div className="grid">{shown.map(d => <Device key={d._id} d={d} incoming={history[d._id]} events={commands[d._id]} epoch={epoch} live={live} can={me.permissions.includes('device:command')} manage={me.permissions.includes('device:manage')} pc={me.permissions.includes('pc:control')} />)}</div>
-      {list.length > 0 && !shown.length && <p>Không tìm thấy thiết bị phù hợp.</p>}
+      {list.length > 0 && !shown.length && <p className="empty-state">{!live&&health!=='all'?'Chưa xác minh trạng thái kết nối. Xóa lọc để xem thiết bị đã nhận.':'Không tìm thấy thiết bị phù hợp.'} <button onClick={reset}>Xóa lọc</button></p>}
     </main>
   );
 }

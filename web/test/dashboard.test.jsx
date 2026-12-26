@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App, useHistory } from '../src/dashboard.jsx';
+configure({ asyncUtilTimeout:5000 });
 
-configure({asyncUtilTimeout:5000});
 class Stream extends EventTarget {
   static latest;
   constructor() {
@@ -19,7 +19,8 @@ class Stream extends EventTarget {
   }
   close = vi.fn();
 }
-const sample = (i, id='room-a') => ({ _id: String(i), deviceId:id, ts:new Date(1700000000000+i*1000).toISOString(), temperature:20+i, humidity:40 });
+const sampleTime = Date.now()-100000;
+const sample = (i, id='room-a') => ({ _id: String(i), deviceId:id, ts:new Date(sampleTime+i*1000).toISOString(), temperature:20+i, humidity:40 });
 const device = { _id:'room-a', name:'Phòng A', protocolVersion:2, controlReady:true, sensorReady:true, online:true, sensorState:'ok', lastSeen:'2026-12-26T00:00:00Z', telemetry:{temperature:21,humidity:40,led:false} };
 const user = {username:'tester',role:'operator', permissions:['device:read','device:command']};
 const response = (body, status=200) => ({ok:status<400,status,json:async()=>body});
@@ -41,7 +42,7 @@ beforeEach(() => {
 afterEach(() => {cleanup();vi.unstubAllGlobals();vi.restoreAllMocks()});
 it('initial load and many heartbeats make only one history fetch and merge each SSE sample once', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  await act(async()=>{Stream.latest.open();});
+  act(()=>Stream.latest.open());
   await screen.findByText(/Lịch sử 1 mẫu/);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(false));
   act(()=>{
@@ -54,20 +55,20 @@ it('initial load and many heartbeats make only one history fetch and merge each 
   expect(count('/telemetry?')).toBe(1);
   expect(count('/commands')).toBe(1);
   act(()=>Stream.latest.emit('message',{...device,sensorState:'error'}));
-  expect(screen.getByText('Lỗi cảm biến')).toBeTruthy();
-  expect(screen.queryByText('21.0°C')).toBeNull();
-  expect(screen.getByText('Trực tuyến')).toBeTruthy();
+  expect(within(screen.getByRole('region',{name:'Phòng A'})).getByText('Lỗi cảm biến')).toBeTruthy();
+  expect(within(screen.getByRole('region',{name:'Phòng A'})).queryByText('21.0')).toBeNull();
+  expect(within(screen.getByRole('region',{name:'Phòng A'})).getByText('Trực tuyến')).toBeTruthy();
 });
 it('SSE down disables actuation and reconnect refreshes missed history, then closes on unmount', async()=>{
   const view=render(<App me={user} onLogout={vi.fn()}/>);
-  await act(async()=>{Stream.latest.open();});
+  act(()=>Stream.latest.open());
   await screen.findByText(/Lịch sử 1 mẫu/);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(false));
   act(()=>Stream.latest.down());
-  expect(screen.getByText('Chưa xác minh')).toBeTruthy();
+  expect(within(screen.getByRole('region',{name:'Phòng A'})).getByText('Chưa xác minh')).toBeTruthy();
   expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(true);
   history=[sample(1),sample(2)];
-  await act(async()=>{Stream.latest.open();});
+  act(()=>Stream.latest.open());
   await screen.findByText(/Lịch sử 2 mẫu/);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(false));
   expect(count('/telemetry?')).toBe(2);
@@ -76,7 +77,7 @@ it('SSE down disables actuation and reconnect refreshes missed history, then clo
 });
 it('pending command disables target; timeout displays unknown outcome without changing state', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  await act(async()=>{Stream.latest.open();});
+  act(()=>Stream.latest.open());
   await screen.findByText(/Lịch sử 1 mẫu/);
   const c={_id:'cmd-a',createdAt:'2026-12-26T00:00:00Z',deviceId:'room-a',target:'led',state:true,status:'pending',attempts:1};
   act(()=>Stream.latest.emit('command',c));
@@ -89,7 +90,7 @@ it('pending command disables target; timeout displays unknown outcome without ch
 it('legacy equipment is monitor-only', async()=>{
   lists=[{...device,protocolVersion:1}];
   render(<App me={user} onLogout={vi.fn()}/>);
-  await act(async()=>{Stream.latest.open();});
+  act(()=>Stream.latest.open());
   await screen.findByText(/chỉ giám sát/);
   expect(screen.queryByRole('button',{name:'Bật Đèn LED'})).toBeNull();
 });
@@ -115,7 +116,7 @@ it('malformed SSE cannot crash dashboard and slow snapshot cannot discard newer 
   let snapshot;
   vi.mocked(fetch).mockImplementationOnce(()=>new Promise(resolve=>{snapshot=resolve}));
   render(<App me={user} onLogout={vi.fn()}/>);
-  await act(async()=>{Stream.latest.open();});
+  act(()=>Stream.latest.open());
   act(()=>{
     Stream.latest.onmessage(new MessageEvent('message',{data:'not json'}));
     Stream.latest.emit('message',{...device,name:'Mới nhất'});
@@ -126,18 +127,59 @@ it('malformed SSE cannot crash dashboard and slow snapshot cannot discard newer 
 
 it('fresh heartbeat alone cannot enable controls when actuator state is stale', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  await act(async()=>{Stream.latest.open();});
+  act(()=>Stream.latest.open());
   await screen.findByText(/Lịch sử 1 mẫu/);
   act(()=>Stream.latest.emit('message',{...device,controlReady:false}));
   expect(screen.getByRole('button',{name:'Bật Đèn LED'}).disabled).toBe(true);
   expect(screen.getByText(/Chưa xác nhận trạng thái đầu ra/)).toBeTruthy();
 });
 
+it('filters unaccented Vietnamese name, room and real sensor error independently of connectivity', async()=>{
+  lists=[{...device,room:'Tầng một'},{...device,_id:'room-b',name:'Cảm biến cửa',room:'Tầng hai',sensorState:'error'},
+    {...device,_id:'room-c',name:'Thiết bị kho',online:false,room:null}];
+  render(<App me={user} onLogout={vi.fn()}/>);
+  act(()=>Stream.latest.open());
+  await screen.findByRole('heading',{name:'Cảm biến cửa'});
+  fireEvent.change(screen.getByRole('searchbox',{name:'Tìm thiết bị'}),{target:{value:'cam bien cua'}});
+  expect(screen.queryByRole('heading',{name:'Phòng A'})).toBeNull();
+  expect(screen.getByRole('heading',{name:'Cảm biến cửa'})).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Xóa lọc'}));
+  fireEvent.change(screen.getByLabelText('Khu vực'),{target:{value:'assigned:Tầng một'}});
+  expect(screen.getByRole('heading',{name:'Phòng A'})).toBeTruthy();
+  expect(screen.queryByRole('heading',{name:'Cảm biến cửa'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Xóa lọc'}));
+  fireEvent.click(screen.getByRole('button',{name:/Lỗi cảm biến/}));
+  expect(screen.getByRole('heading',{name:'Cảm biến cửa'})).toBeTruthy();
+  expect(screen.queryByRole('heading',{name:'Thiết bị kho'})).toBeNull();
+  act(()=>Stream.latest.down());
+  expect(screen.queryByRole('heading',{name:'Cảm biến cửa'})).toBeNull();
+  expect(screen.getByText(/Chưa xác minh trạng thái kết nối/)).toBeTruthy();
+});
+it('selecting a new history window fetches once with minutes and renders temperature and humidity charts', async()=>{
+  render(<App me={user} onLogout={vi.fn()}/>);
+  act(()=>Stream.latest.open());
+  await screen.findByText(/Lịch sử 1 mẫu/);
+  expect(requests.find(r=>r.url.includes('/telemetry?')).url).toContain('minutes=60');
+  fireEvent.change(screen.getByLabelText('Khoảng thời gian'),{target:{value:1440}});
+  await waitFor(()=>expect(requests.filter(r=>r.url.includes('minutes=1440'))).toHaveLength(1));
+  await screen.findByRole('img',{name:/biểu đồ lịch sử nhiệt độ/i});
+  expect(screen.getByRole('img',{name:/biểu đồ lịch sử độ ẩm/i})).toBeTruthy();
+});
+
 it('does not show a previous temperature as current when only a heartbeat is fresh', async()=>{
   render(<App me={user} onLogout={vi.fn()}/>);
-  await act(async()=>{Stream.latest.open();});
-  await screen.findByText('21.0°C');
+  act(()=>Stream.latest.open());
+  await screen.findByText('Cảm biến hoạt động');
   act(()=>Stream.latest.emit('message',{...device,sensorReady:false}));
-  expect(screen.queryByText('21.0°C')).toBeNull();
+  expect(screen.queryByText('Cảm biến hoạt động')).toBeNull();
   expect(screen.getByText('Chưa có dữ liệu cảm biến trực tiếp')).toBeTruthy();
+});
+it('demo profile visibly marks synthetic data, hides logout and exposes no device controls or acknowledgement button', async()=>{
+  render(<App me={{username:'Khách demo',role:'viewer',permissions:['device:read'],demo:true}} onLogout={vi.fn()}/>);
+  act(()=>Stream.latest.open());
+  expect(screen.getByText('DEMO · CHỈ ĐỌC')).toBeTruthy();
+  await screen.findByText(/Lịch sử 1 mẫu/);
+  expect(screen.queryByRole('button',{name:'Đăng xuất'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'Bật Đèn LED'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'Đã xem'})).toBeNull();
 });

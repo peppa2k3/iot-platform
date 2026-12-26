@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chartPoints, mergeCommands, mergeHistory } from '../src/live.js';
+import { chartModel, chartPoints, fleetFilter, mergeCommands, mergeHistory } from '../src/live.js';
 const sample = i => ({ _id: String(i).padStart(4,'0'), ts: new Date(1700000000000+i*1000).toISOString(), temperature: 20+i/100, humidity: 40 });
 describe('live buffers', () => {
   it('deduplicates duplicated and out-of-order SSE/history rows, preserves actual timestamps and caps newest 500', () => {
@@ -20,4 +20,18 @@ describe('live buffers', () => {
     expect(mergeCommands([ack], [{...cmd,attempts:1}])).toEqual([ack]);
     expect(mergeCommands([cmd], [{...cmd,attempts:1}])).toEqual([cmd]);
   });
+});
+
+it('chart splits missing periods, scales flat readings and reports true sample statistics', () => {
+  const rows=[sample(0),sample(1),sample(65)].map(r=>({...r,temperature:20}));
+  const model=chartModel(rows,'temperature');
+  expect(model.groups.map(g=>g.length)).toEqual([2,1]);
+  expect(model.average).toBe(20);
+  expect(model.hi).toBeGreaterThan(model.lo);
+  expect(model.groups.flat(2).every(Number.isFinite)).toBe(true);
+});
+it('disconnected fleet cannot be mistaken for offline status; search ignores Vietnamese accents', () => {
+  const rows=[{name:'Điều hòa',online:false,_id:'a'}];
+  expect(fleetFilter(rows,{search:'dieu hoa'})).toEqual(rows);
+  expect(fleetFilter(rows,{health:'offline',live:false})).toEqual([]);
 });

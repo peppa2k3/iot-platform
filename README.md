@@ -1,6 +1,14 @@
 # IoT Smart Control Platform
 
-ESP32 / agent Windows → Mosquitto MQTT → API Node.js + MongoDB → giao diện React qua SSE. Mosquitto mở TLS ra thiết bị; API và MongoDB chỉ dùng mạng Compose nội bộ. Bản 1.1 ưu tiên độ tin cậy: **kết nối, sức khỏe cảm biến và kết quả lệnh là ba tín hiệu riêng**.
+ESP32 / agent Windows → Mosquitto MQTT → API Node.js + MongoDB → giao diện React qua SSE. Mosquitto mở TLS ra thiết bị; API và MongoDB chỉ dùng mạng Compose nội bộ. Bản 1.1 ổn định giao thức; bản 1.2 bổ sung dashboard vận hành. Nguyên tắc: **kết nối, sức khỏe cảm biến và kết quả lệnh là ba tín hiệu riêng**.
+
+## Dashboard 1.2
+
+Bấm thẻ **Lỗi cảm biến** để chỉ xem các thiết bị vẫn online nhưng không đo được, thay vì nhầm thiết bị mất mạng. Có thể kết hợp bộ lọc khu vực và tìm tên tiếng Việt không dấu. Biểu đồ nhiệt độ/độ ẩm dùng timestamp của máy chủ, tách khoảng trống thay vì nối giả giữa các lần mất mẫu.
+
+Sáu khung từ 15 phút đến 30 ngày. Mỗi biểu đồ dùng tối đa **500 mẫu mới nhất trong khung**: min/trung bình/max là của các mẫu hiển thị, không phải thống kê toàn bộ tháng. Khi SSE mất kết nối, giao diện tạm khóa điều khiển và tải bù khi kết nối lại.
+
+Muốn xem demo không cần VPS hoặc tài khoản: trong thư mục `web/`, chạy `npm ci` rồi `npm run demo`, sau đó mở **http://127.0.0.1:4177**. Ba thiết bị và mọi số liệu là giả lập, có mẫu mới khoảng 5 giây/lần. Demo chỉ đọc, không có nút điều khiển và chỉ lắng nghe trên máy của bạn. Kiểm thử giao diện tự động: dừng demo, chạy `npx playwright install chromium && npm run test:e2e`; nếu đã có Chrome/Chromium có thể trỏ `CHROMIUM_PATH` tới binary.
 
 ## Dựng môi trường mới
 
