@@ -9,7 +9,7 @@ from unittest.mock import patch
 from scripts import migrate_dynsec as m
 
 def fixture_hash(password=b"source-device-secret", salt=b"twelve-bytes"):
-    assert len(salt) == 12
+    assert len(salt) in (12, 64)
     rounds = 101
     hashed = hashlib.pbkdf2_hmac("sha512", password, salt, rounds, 64)
     return b"$7$101$" + base64.b64encode(salt) + b"$" + base64.b64encode(hashed)
@@ -21,7 +21,7 @@ def legacy(*devices):
 class MigrationTests(unittest.TestCase):
     def test_exact_legacy_hashes_and_independent_manager(self):
         raw = legacy("esp-kitchen", "esp-bedroom")
-        cfg = m.build_config(raw, "a"*64, salt=b"manager-salt")
+        cfg = m.build_config(raw, "a"*64, salt=b"m"*64)
         self.assertEqual(cfg["defaultACLAccess"],
                          {"publishClientSend":False,"publishClientReceive":False,"subscribe":False,"unsubscribe":True})
         self.assertEqual(cfg["groups"], [])
@@ -35,7 +35,22 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(record[4]),hashlib.pbkdf2_hmac("sha512",b"a"*64,
                          base64.b64decode(record[3]),int(record[2]),64))
         self.assertNotIn("a"*64,json.dumps(cfg))
-        self.assertEqual(cfg,m.build_config(raw,"a"*64,salt=b"manager-salt"))
+        self.assertEqual(cfg,m.build_config(raw,"a"*64,salt=b"m"*64))
+
+    def test_pinned_v214_hash_dimensions_and_old_compatibility(self):
+        # v2.1.4 generates 64-byte salts and accepts historical 12-byte salts.
+        a = fixture_hash(b"backend", b"n"*64)
+        b = fixture_hash(b"old-device", b"old-salt-123")
+        raw = b"backend:" + a + b"\nesp-old:" + b + b"\n"
+        parsed = m.password_records(raw)
+        self.assertEqual(parsed, {"backend":a.decode(), "esp-old":b.decode()})
+        fresh = m.manager_hash("a"*64).split("$")
+        self.assertEqual(len(base64.b64decode(fresh[3])),64)
+        self.assertEqual(len(base64.b64decode(fresh[4])),64)
+        for size in (0, 11, 13, 32, 63, 65):
+            malformed = b"backend:$7$101$" + base64.b64encode(b"x"*size) + b"$" + base64.b64encode(b"y"*64) + b"\n"
+            with self.assertRaises(m.MigrationError):
+                m.password_records(malformed)
 
     def test_roles_no_general_privilege(self):
         r={role["rolename"]:role["acls"] for role in m.roles()}

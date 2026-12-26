@@ -12,6 +12,12 @@ test('real config refuses HTTP/insecure cookie, unsafe dependencies, weak or sha
  for(const bad of [{SITE_ORIGIN:'http://iot.example.invalid'},{COOKIE_SECURE:'false'},{MONGO_USER:'root'},{MONGO_HOST:'mongo'},{MQTT_URL:'mqtt://mosquitto:1883'},{MONGO_URL:'mongodb://mongo'},{MQTT_URL:'mqtt://evil.invalid'},{ADMIN_PASSWORD:'password'},{ADMIN_PASSWORD:base.MQTT_PASSWORD},{ADMIN_USER:'admin'},{JWT_SECRET:'a'.repeat(64)},{PC_CONTROL_ENABLED:'true'},{DEVICE_IDS:'backend'},{DEVICE_IDS:'esp32-01,esp32-01'}])assert.notEqual(check(bad).status,0,JSON.stringify(bad).replaceAll(base.MQTT_PASSWORD,'REDACTED'));
 });
 
+test('managed endpoint requires private qualified service, independent secret, read-only CA location, no static list',()=>{
+ const managed={IOT_PROVISION_URL:'http://infra-iot-platform-real-v1-provisioner-1:8091',IOT_PROVISION_TOKEN:hex(32),IOT_CA_PATH:'/run/iot/ca.crt'};
+ assert.equal(check(managed).status,0);
+ for(const bad of [{IOT_PROVISION_URL:'http://evil.invalid:8091'},{IOT_PROVISION_URL:'http://provisioner:8091'},{IOT_PROVISION_TOKEN:base.JWT_SECRET},{IOT_CA_PATH:'/etc/shadow'},{DEVICE_IDS:'esp32-01'},{IOT_PROVISION_TOKEN:''}])assert.notEqual(check({...managed,...bad}).status,0);
+});
+
 test('real proxy API: one trusted hop, origin gate before auth, readiness fails without dependencies',()=>{
  const script = `
  import assert from 'node:assert/strict';

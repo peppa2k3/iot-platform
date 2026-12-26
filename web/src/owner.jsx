@@ -176,7 +176,7 @@ function OwnerUsers({me,onLogout,onChange}) {
       <p>Người vận hành chỉ sử dụng tính năng đã được hệ thống cho phép. Thay đổi vai trò, vô hiệu hóa hay đặt lại mật khẩu sẽ thu hồi phiên cũ.</p>
       {users===null?<p>Chưa tải được danh sách tài khoản. <button onClick={()=>setVersion(v=>v+1)}>Tải lại</button></p>:<div className="owner-grid">{users.map(u=><article key={u.id} className="owner-user">
         <h3>{u.username}</h3><p>{u.role} · {u.active?'Hoạt động':'Đã khóa'}</p>
-        {u.role==='admin'||u.username===me.username?<small>Tài khoản chủ hệ thống được bảo vệ.</small>:<>
+        {u.username===me.username?<small>Tài khoản chủ hệ thống được bảo vệ.</small>:<>
           <div className="owner-actions"><button disabled={busy} onClick={()=>setPending({u,body:{active:!u.active},label:u.active?'Khóa tài khoản':'Mở khóa tài khoản'})}>{u.active?'Khóa tài khoản':'Mở khóa tài khoản'}</button>
           <button disabled={busy} onClick={()=>setPending({u,body:{role:u.role==='viewer'?'operator':'viewer'},label:u.role==='viewer'?'Chuyển sang vận hành':'Chuyển sang chỉ xem'})}>{u.role==='viewer'?'Chuyển sang vận hành':'Chuyển sang chỉ xem'}</button><button disabled={busy} onClick={()=>setPending({u,reset:true,label:'Đặt lại mật khẩu'})}>Đặt lại mật khẩu</button></div>
         </>}

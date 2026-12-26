@@ -56,8 +56,11 @@ export function ownerRoutes(mqtt){
     const registered=registryDevices();
     // Include every authoritative identity even if earlier releases left a
     // large set of unrelated historical device rows.
-    const rows=[];for(const d of registered)rows.push(await ensureEnrolledDevice(d.id));
-    rows.push(...await Device.find({_id:{$nin:registered.map(d=>d.id)}}).sort('_id').limit(256-rows.length).lean());
+    const ids=registered.map(d=>d.id);
+    const rows=await Device.find({_id:{$in:ids}}).sort('_id').lean();
+    const seen=new Set(rows.map(d=>d._id));
+    for(const id of ids)if(!seen.has(id))rows.push(await ensureEnrolledDevice(id));
+    rows.push(...await Device.find({_id:{$nin:ids}}).sort('_id').limit(256-rows.length).lean());
     res.json({devices:rows.map(d=>view(d)),managementAvailable:registryReady()});
   }));
   r.get('/onboarding',wrap(async(_q,res)=>{
@@ -73,12 +76,26 @@ export function ownerRoutes(mqtt){
   }));
   const mutate=async(req,res,op,id,metadata={})=>{
     let updated;
-    const result=await mutateCredential(op,id,async()=>{
+    const reset=async()=>{
       updated=await resetDevicePresence(id);
       await invalidateDeviceCommands(id);
-      if(Object.keys(metadata).length)updated=await updateDeviceMetadata(id,metadata,req.user.username);
-      await recordAudit('device.credential.'+op,req.user.username,id);
-    });
+    };
+    let result;
+    try{
+      result=await mutateCredential(op,id,{
+        // For an existing identity, invalidate live state before any request
+        // that may have changed the broker even if its response is lost.
+        before:async()=>{if(op!=='add')await reset();},
+        after:async()=>{
+          if(op==='add')await reset();
+          if(Object.keys(metadata).length)updated=await updateDeviceMetadata(id,metadata,req.user.username);
+          await recordAudit('device.credential.'+op,req.user.username,id);
+        }
+      });
+    }catch(error){
+      if(updated||!error.status||error.status===503)await recordAudit('device.credential.unconfirmed',req.user.username,id);
+      throw error;
+    }
     // Never persist or log the issued password. Retry is a new explicitly
     // authorized rotation, never an automatic replay of an ambiguous write.
     res.status(op==='add'?201:200).json({device:view(updated,result.device.enabled?'active':'revoked'),

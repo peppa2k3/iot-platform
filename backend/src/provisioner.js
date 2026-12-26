@@ -86,15 +86,21 @@ export async function startCredentialRegistry(){
   if(!await refreshRegistry())log.warn('Credential registry unavailable; managed devices fail closed');
   if(!interval){interval=setInterval(()=>{void refreshRegistry();},POLL_MS);interval.unref();}
 }
-export async function mutateCredential(op,id,after){
+export async function mutateCredential(op,id,{before=async()=>{},after=async()=>{}}={}){
   managedId.parse(id);
   if(mutating)throw boundedError(409,'credential_operation_pending');
   if(!credentialRegistryEnabled||!registryReady())throw unavailable();
   if(!['add','rotate','revoke'].includes(op))throw boundedError(400,'invalid_request');
+  const existing=snapshot.get(id);
+  if(op==='add'&&existing)throw boundedError(409,'device_credential_conflict');
+  if(op!=='add'&&!existing)throw boundedError(404,'device_not_found');
   mutating=true;invalidate();
   // Never automatically retry a mutation with an uncertain response. When
   // a new password is lost in transit, the owner can refresh and rotate again.
   try{
+    // Invalidate previously known device state before any network mutation
+    // which might succeed even if its credential response is lost.
+    await before();
     const result=(op==='revoke'?revokeResult:credentialResult).safeParse(await request('POST',{op,id}));
     if(!result.success||result.data.device.id!==id||result.data.device.enabled!==(op!=='revoke'))throw unavailable();
     await after(result.data.device);
