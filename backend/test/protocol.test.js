@@ -64,3 +64,24 @@ test('healthy last-known reading is not presented as fresh after only a heartbea
   assert.equal(publicDevice({...d,sensorState:'error'},epoch,now,ms).sensorReady,false);
   assert.equal(publicDevice(d,'replacement',now,ms).sensorReady,false);
 });
+
+test('same-session rate limit preserves immediate reconnect, first report and offline transition',async()=>{
+ const {allowReport}=await import('../src/protocol.js');
+ const entries=new Map(),id='esp-1',a={bootId:'old',online:true},b={bootId:'new',online:true};
+ assert.equal(allowReport(entries,id,'status',a,10000),true);
+ assert.equal(allowReport(entries,id,'telemetry',a,10000),true);
+ assert.equal(allowReport(entries,id,'status',a,10001),false);
+ assert.equal(allowReport(entries,id,'telemetry',a,10001),false);
+ assert.equal(allowReport(entries,id,'status',b,10002),true);
+ assert.equal(allowReport(entries,id,'telemetry',b,10002),true);
+ assert.equal(allowReport(entries,id,'status',{...b,online:false},10003),true);
+ assert.equal(allowReport(entries,id,'status',b,10004),true);
+ assert.equal(allowReport(entries,id,'ack',b,10004),true);
+ assert.equal(allowReport(entries,id,'telemetry',b,11003),true);
+ const small=new Map();for(let i=0;i<8;i++)allowReport(small,'esp-'+i,'telemetry',a,i,1000,2);
+ assert.equal(small.size,2);
+ const churn=new Map();
+ for(let i=0;i<8;i++)assert.equal(allowReport(churn,id,'status',{bootId:'id-'+i,online:true},12000+i),true);
+ assert.equal(allowReport(churn,id,'status',{bootId:'excess',online:true},12009),false);
+ assert.equal(allowReport(churn,id,'status',{bootId:'fresh-window',online:true},13000),true);
+});

@@ -4,7 +4,7 @@ import { config, realDeviceIds } from './config.js';
 import { log, bus } from './core.js';
 import { Device, Telemetry } from './db.js';
 import { handleAck, interruptOldSession, startRetry } from './commands.js';
-import { hasSample, parsePacket } from './protocol.js';
+import { hasSample, parsePacket, allowReport } from './protocol.js';
 
 async function handleStatus(id,data,epoch,at) {
   const v=data.protocolVersion??1;
@@ -60,6 +60,7 @@ export function startMqtt() {
   const lastByKind=new Map();
   client.on('connect',()=>{
     const epoch=connection=randomUUID();
+    lastByKind.clear();
     client.subscribe(['iot/+/telemetry','iot/+/status','iot/+/ack'],{qos:1},(e,grants)=>{
       if(connection!==epoch || !client.connected)return;
       if(e || grants?.length!==3 || grants.some(g=>g.qos>2)){
@@ -83,7 +84,7 @@ export function startMqtt() {
     const {id,kind,data}=msg,at=new Date();
     if(config.REAL_DEPLOYMENT){
       if(realDeviceIds.size&&!realDeviceIds.has(id)){done();return;}
-      if(kind!=='ack'){const key=id+':'+kind,now=Date.now();if(!lastByKind.has(key)&&lastByKind.size>=1024)lastByKind.delete(lastByKind.keys().next().value);if(now-(lastByKind.get(key)??0)<1000&&!(kind==='status'&&data.online===false)){done();return;}lastByKind.set(key,now);}
+      if(!allowReport(lastByKind,id,kind,data,Date.now())){done();return;}
     }
     const op=kind==='ack'?handleAck(id,data,epoch):kind==='status'?handleStatus(id,data,epoch,at):handleReport(id,data,epoch,at);
     op.catch(e=>log.error({errorType:e.name,kind},'MQTT storage failed')).finally(done);
