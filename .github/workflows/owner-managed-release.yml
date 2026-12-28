@@ -70,5 +70,5 @@ jobs:
           {
             printf '## Qualified immutable image pair (no deployment)\n\n'
             printf 'Source revision: `%s`\n\n' "$GITHUB_SHA"
-            printf '- App: `%s`\n- Provisioner: `%s`\n' "$app" "$provisioner"
+            printf -- '- App: `%s`\n- Provisioner: `%s`\n' "$app" "$provisioner"
           } >> "$GITHUB_STEP_SUMMARY"

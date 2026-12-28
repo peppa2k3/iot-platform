@@ -33,5 +33,5 @@ jobs:
             printf '## Verified immutable image pair (no build, publication, or deployment)\n\n'
             printf 'Qualified source: `%s`\n\n' "$revision"
             printf '[Original exact-image qualification and push](https://github.com/peppa2k3/iot-platform/actions/runs/52247240765/job/161570027792)\n\n'
-            printf '- App: `%s`\n- Provisioner: `%s`\n' "$app" "$provisioner"
+            printf -- '- App: `%s`\n- Provisioner: `%s`\n' "$app" "$provisioner"
           } >> "$GITHUB_STEP_SUMMARY"
