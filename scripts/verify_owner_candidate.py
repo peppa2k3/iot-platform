@@ -87,6 +87,10 @@ def verify(role, revision, tag, digest, tested_image_id):
     token = anonymous_token()
     fetch("/manifests/" + tag, token, digest, True)
     manifest = fetch("/manifests/" + digest, token, digest, True)
+    # Docker containerd may expose an OCI manifest/index ID, whereas the
+    # classic image store exposes the image config ID. Accept only the exact
+    # fetched outer or selected linux/amd64 manifest, or its exact config.
+    manifest_ids = {digest}
     if "manifests" in manifest:
         images = [entry for entry in manifest["manifests"]
                   if entry.get("platform", {}).get("os") == "linux"
@@ -94,10 +98,9 @@ def verify(role, revision, tag, digest, tested_image_id):
         require(len(images) == 1)
         child = images[0]["digest"]
         manifest = fetch("/manifests/" + child, token, child, True)
+        manifest_ids.add(child)
     config_digest = manifest["config"]["digest"]
-    # The config hash is Docker's tested local immutable image ID. It binds
-    # the publication to the actual running fixture image, not only labels.
-    require(config_digest == tested_image_id)
+    require(tested_image_id in manifest_ids | {config_digest})
     config = fetch("/blobs/" + config_digest, token, config_digest)
     labels = config["config"]["Labels"]
     require((config["os"], config["architecture"], config["config"]["User"],
@@ -116,16 +119,21 @@ def main():
     parser.add_argument("--require-absent", action="store_true")
     parser.add_argument("--image-id")
     parser.add_argument("--push-log", type=Path)
+    parser.add_argument("--manifest-digest", help="Exact already-published manifest digest for read-only recovery")
     args = parser.parse_args()
     try:
         check_inputs(args.role, args.revision, args.tag)
         if args.require_absent:
-            require(args.image_id is None and args.push_log is None)
+            require(args.image_id is None and args.push_log is None and args.manifest_digest is None)
             require_absent(args.tag)
             return
-        require(args.image_id is not None and args.push_log is not None)
-        require(args.push_log.stat().st_size <= MAX_BYTES)
-        digest = push_digest(args.push_log.read_text(), args.tag)
+        require(args.image_id is not None and ((args.push_log is None) != (args.manifest_digest is None)))
+        if args.push_log is not None:
+            require(args.push_log.stat().st_size <= MAX_BYTES)
+            digest = push_digest(args.push_log.read_text(), args.tag)
+        else:
+            digest = args.manifest_digest
+            require(bool(DIGEST.fullmatch(digest)))
         for attempt in range(3):
             try:
                 ref = verify(args.role, args.revision, args.tag, digest, args.image_id)

@@ -67,8 +67,9 @@ class CandidateVerificationTests(unittest.TestCase):
     def test_image_id_and_exact_nonroot_role(self):
         manifest = {"config": {"digest": D2}}
         with patch.object(v, "anonymous_token", return_value="fixture"):
-            with patch.object(v, "fetch", side_effect=[manifest, manifest, self.config()]):
-                self.assertEqual(v.verify("app", REV, TAG, D1, D2), f"ghcr.io/{v.REPO}@{D1}")
+            for tested_id in (D1, D2):
+                with patch.object(v, "fetch", side_effect=[manifest, manifest, self.config()]):
+                    self.assertEqual(v.verify("app", REV, TAG, D1, tested_id), f"ghcr.io/{v.REPO}@{D1}")
             with patch.object(v, "fetch", side_effect=[manifest, manifest]), self.assertRaises(ValueError):
                 v.verify("app", REV, TAG, D1, D3)
             for cfg in (self.config(user="0"), self.config(role="provisioner")):
@@ -82,8 +83,9 @@ class CandidateVerificationTests(unittest.TestCase):
         ]}
         manifest = {"config": {"digest": D3}}
         with patch.object(v, "anonymous_token", return_value="fixture"):
-            with patch.object(v, "fetch", side_effect=[index, index, manifest, self.config()]):
-                self.assertEqual(v.verify("app", REV, TAG, D1, D3), f"ghcr.io/{v.REPO}@{D1}")
+            for tested_id in (D1, D2, D3):
+                with patch.object(v, "fetch", side_effect=[index, index, manifest, self.config()]):
+                    self.assertEqual(v.verify("app", REV, TAG, D1, tested_id), f"ghcr.io/{v.REPO}@{D1}")
             index["manifests"].append({"digest": D3, "platform": {"os": "linux", "architecture": "amd64"}})
             with patch.object(v, "fetch", side_effect=[index, index]), self.assertRaises(ValueError):
                 v.verify("app", REV, TAG, D1, D3)

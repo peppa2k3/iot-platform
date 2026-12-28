@@ -1,0 +1,37 @@
+name: Owner-managed IoT verify already-published candidate
+on:
+  push:
+    branches: [fix/v1.4-publish-verification]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'peppa2k3/iot-platform'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p 'test_verify_owner_candidate.py' -v
+      - name: Independently verify exact previously qualified and pushed image pair
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Prior isolated real-stack job 161570027792 in run 52247240765
+          # completed all tests and printed both tested image IDs, then pushed
+          # these exact matching manifest IDs. Its original verifier wrongly
+          # assumed Docker's local ID could only be a config digest.
+          revision=9a9f308a353a87def127580390fe0f0bb2e66462
+          app_id=sha256:8d638ca1f5dd57827d8e063ee6889ed149e879d3628950638a62f3f64668354e
+          provisioner_id=sha256:ceb80ef62e2498b38d69ede4f1d114d42f2fae99853138124c2dc81b1c1bdd9d
+          app="$(python3 scripts/verify_owner_candidate.py --role app --revision "$revision" --tag "owner-app-$revision-52247240765-1" --image-id "$app_id" --manifest-digest "$app_id")"
+          provisioner="$(python3 scripts/verify_owner_candidate.py --role provisioner --revision "$revision" --tag "owner-provisioner-$revision-52247240765-1" --image-id "$provisioner_id" --manifest-digest "$provisioner_id")"
+          test "$app" != "$provisioner"
+          printf '::notice::Verified previously tested owner-managed app %s\n::notice::Verified previously tested owner-managed provisioner %s\n' "$app" "$provisioner"
+          {
+            printf '## Verified immutable image pair (no build, publication, or deployment)\n\n'
+            printf 'Qualified source: `%s`\n\n' "$revision"
+            printf '[Original exact-image qualification and push](https://github.com/peppa2k3/iot-platform/actions/runs/52247240765/job/161570027792)\n\n'
+            printf '- App: `%s`\n- Provisioner: `%s`\n' "$app" "$provisioner"
+          } >> "$GITHUB_STEP_SUMMARY"
