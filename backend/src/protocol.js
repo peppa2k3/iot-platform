@@ -62,8 +62,18 @@ export function publicDevice(row, epoch, now, ms) {
 // Rate-limit repeated same-session reports without losing the first authenticated
 // observation of a new boot/session or an explicit online/offline transition.
 export function allowReport(entries,id,kind,data,now,intervalMs=1000,limit=1024) {
-  if(kind==='ack')return true;
   const key=id+':'+kind, previous=entries.get(key);
+  // ACKs may legitimately arrive in bursts (different outputs, retries).
+  // Bound them independently from heartbeat/telemetry to avoid serial DB
+  // work starvation by an enrolled but malfunctioning client.
+  if(kind==='ack'){
+    const sameWindow=previous&&now-previous.window<intervalMs;
+    const count=sameWindow?previous.count+1:1;
+    if(count>16)return false;
+    if(!entries.has(key)&&entries.size>=limit)entries.delete(entries.keys().next().value);
+    entries.set(key,{window:sameWindow?previous.window:now,count});
+    return true;
+  }
   const bootId=data.bootId??null, online=kind==='status'?data.online:null;
   if(previous && previous.bootId===bootId && previous.online===online && now-previous.at<intervalMs)return false;
   // A finite transition budget per kind/identity also bounds a misbehaving device

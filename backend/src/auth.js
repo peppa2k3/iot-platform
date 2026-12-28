@@ -93,7 +93,20 @@ export function authRoutes() {
     res.cookie('token', token, { ...cookie, maxAge: 8 * 3600000 }).json(profile(u));
     } finally {loginActive--;}
   }));
-  r.post('/auth/logout', (_req, res) => res.clearCookie('token', cookie).status(204).end());
+  r.post('/auth/logout',wrap(async(req,res)=>{
+    // Logout intentionally invalidates all sessions for this account. Merely
+    // clearing the browser cookie leaves copied tokens valid for eight hours.
+    // An absent/expired token still gets an idempotent cookie clear.
+    const u=await userFromRequest(req);
+    if(u){
+      const updated=await User.findOneAndUpdate({_id:u._id,tokenVersion:u.tokenVersion},{$inc:{tokenVersion:1}});
+      if(updated){
+        bus.emit('revoke',u.username);
+        await recordAudit('user.logout_all',u.username,u.username);
+      }
+    }
+    return res.clearCookie('token',cookie).status(204).end();
+  }));
   r.get('/auth/me', authenticate, (req, res) => res.json(profile(req.user)));
 
 

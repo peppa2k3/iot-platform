@@ -91,9 +91,13 @@ certs_before="$(sha256sum mosquitto/certs/*.crt)"
 ./scripts/init-mqtt.sh
 [[ "$(sha256sum mosquitto/certs/*.crt)" == "$certs_before" ]]
 revision="${GITHUB_SHA:-$(git rev-parse HEAD)}"
-docker build -f Dockerfile.real --label org.opencontainers.image.source=https://github.com/peppa2k3/iot-platform --label "org.opencontainers.image.revision=$revision" -t iot-real-app:test .
-# Build the narrow provisioner same way production release does.
-docker build -t iot-provisioner:test provisioner
+# Attach provenance before building and test these exact image identities;
+# publication must never rebuild or relabel after qualification.
+common_labels=(--label org.opencontainers.image.source=https://github.com/peppa2k3/iot-platform
+  --label "org.opencontainers.image.revision=$revision"
+  --label org.opencontainers.image.version=1.4-owner-management)
+docker build -f Dockerfile.real "${common_labels[@]}" --label io.github.peppa2k3.iot-platform.role=app -t iot-real-app:test .
+docker build "${common_labels[@]}" --label io.github.peppa2k3.iot-platform.role=provisioner -t iot-provisioner:test provisioner
 # Emulate legacy credential migration, preserving the pinned image's $7$ hash.
 python3 - <<'PY_LEGACY'
 import os
@@ -205,4 +209,14 @@ for name, raw in (("requested", requested), ("actual", actual)):
 PY_PORTS
 done
 printf '%s\n' 'PASS: exact loopback published-port allowlist; no Mongo, internal MQTT or API 3000 exposure'
-docker image inspect iot-real-app:test iot-provisioner:test --format '{{.Id}}'
+# Bind the passing fixture to the actual running image config identities.
+app_image_id="$(docker image inspect iot-real-app:test --format '{{.Id}}')"
+provisioner_image_id="$(docker image inspect iot-provisioner:test --format '{{.Id}}')"
+[[ "$app_image_id" =~ ^sha256:[a-f0-9]{64}$ && "$provisioner_image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+[[ "$app_image_id" != "$provisioner_image_id" ]]
+[[ "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q api)")" = "$app_image_id" ]]
+[[ "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q provisioner)")" = "$provisioner_image_id" ]]
+printf 'Tested app image ID: %s\nTested provisioner image ID: %s\n' "$app_image_id" "$provisioner_image_id"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'app_image_id=%s\nprovisioner_image_id=%s\n' "$app_image_id" "$provisioner_image_id" >> "$GITHUB_OUTPUT"
+fi

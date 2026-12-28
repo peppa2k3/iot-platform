@@ -85,3 +85,14 @@ test('same-session rate limit preserves immediate reconnect, first report and of
  assert.equal(allowReport(churn,id,'status',{bootId:'excess',online:true},12009),false);
  assert.equal(allowReport(churn,id,'status',{bootId:'fresh-window',online:true},13000),true);
 });
+
+test('ACK burst budget is independent by enrolled identity and packet kind',async()=>{
+  const {allowReport}=await import('../src/protocol.js');
+  const entries=new Map(),a={bootId:'fixture-session'};
+  for(let i=0;i<16;i++)assert.equal(allowReport(entries,'esp-ci-1','ack',a,10000),true);
+  for(let i=0;i<100;i++)assert.equal(allowReport(entries,'esp-ci-1','ack',a,10001),false);
+  assert.equal(allowReport(entries,'esp-ci-1','status',{...a,online:true},10001),true);
+  assert.equal(allowReport(entries,'esp-ci-1','telemetry',a,10001),true);
+  assert.equal(allowReport(entries,'esp-ci-2','ack',a,10001),true);
+  assert.equal(allowReport(entries,'esp-ci-1','ack',a,11000),true);
+});

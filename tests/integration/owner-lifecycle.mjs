@@ -63,6 +63,22 @@ function credential(r,expectedId){
 const browser=await chromium.launch({headless:true,...(env.CHROMIUM_PATH?{executablePath:env.CHROMIUM_PATH}:{})});
 try {
   owner=await login('iot-admin',env.TEST_ADMIN_PASSWORD);
+  // A copied session token and a separate concurrent login must both become
+  // invalid after an authenticated logout. No real credentials are used.
+  const priorOwnerCookie=owner;
+  await sleep(1100); // JWT issued-at has second precision; distinct token
+  const secondOwnerCookie=await login('iot-admin',env.TEST_ADMIN_PASSWORD);
+  assert.notEqual(secondOwnerCookie,priorOwnerCookie);
+  const stream=await fetch(root+'/api/stream',{headers:{cookie:priorOwnerCookie},signal:AbortSignal.timeout(10000)});
+  assert.equal(stream.status,200);
+  const reader=stream.body.getReader();
+  assert.equal((await reader.read()).done,false);
+  await request('/api/auth/logout',{cookie:owner,method:'POST',expected:204,body:{}});
+  while(!(await reader.read()).done){} // revoke event closes old SSE
+  await request('/api/auth/me',{cookie:priorOwnerCookie,expected:401});
+  await request('/api/auth/me',{cookie:secondOwnerCookie,expected:401});
+  owner=await login('iot-admin',env.TEST_ADMIN_PASSWORD);
+
   await request(path,{cookie:null,expected:401});
   const roleCookies={};
   const rolePasswords={};

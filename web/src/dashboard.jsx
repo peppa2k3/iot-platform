@@ -242,7 +242,7 @@ export function App({ me, onLogout }) {
     <main className="dashboard">
       <div className="topbar">
         <div><small className="eyebrow">GIÁM SÁT & ĐIỀU KHIỂN</small><h1>Trạm điều khiển IoT</h1></div>
-        <div className="account"><span>{me.username} <small>({me.role})</small></span>{!me.demo&&<button onClick={()=>call('/api/auth/logout','POST').then(onLogout)}>Đăng xuất</button>}</div>
+        <div className="account"><span>{me.username} <small>({me.role})</small></span>{!me.demo&&<button title="Đăng xuất tất cả phiên của tài khoản" onClick={()=>call('/api/auth/logout','POST').then(onLogout)}>Đăng xuất</button>}</div>
       </div>
       {isOwner&&<nav aria-label="Điều hướng" className="owner-nav">
         <button aria-current={page==='dashboard'?'page':undefined} onClick={()=>setPage('dashboard')}>Giám sát</button>
