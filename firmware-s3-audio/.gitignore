@@ -1,0 +1,10 @@
+.pio/
+.vscode/
+*.log
+__pycache__/
+*.crt
+*.key
+*.pem
+*.bin
+secrets.h
+.env*

@@ -1,0 +1,24 @@
+import {strict as assert} from 'node:assert';
+import {readFileSync} from 'node:fs';
+import {parsePacket,allowReport,publicDevice,canActuate} from '../../backend/src/protocol.js';
+const [st,online,tt,report,will,badRssi]=readFileSync(0,'utf8').trim().split('\n');
+const parse=(topic,raw,retain=false)=>parsePacket(topic,Buffer.from(raw),retain);
+const a=parse(st,online), b=parse(tt,report), c=parse(st,will);
+assert.equal(a.id,'esp32-s3-01');
+assert.equal(a.data.protocolVersion,2);
+assert.equal(a.data.online,true);
+assert.equal(c.data.online,false);
+assert.equal(a.data.bootId,c.data.bootId);
+assert.equal(a.data.bootId,b.data.bootId);
+assert.equal(b.data.rssi,-53);
+assert.equal(parse(tt,badRssi).data.rssi,undefined);
+assert.equal(parse(st,online,true),null);
+const m=new Map();
+for(const time of [0,5000,10000])
+ for (const msg of [a,b]) assert.ok(allowReport(m,msg.id,msg.kind,msg.data,time));
+assert.ok(allowReport(m,c.id,c.kind,c.data,10001));
+const device={...a.data,telemetry:b.data,lastSeen:10000,reportEpoch:"live",presenceEpoch:"live",lastReportAt:10000};
+assert.equal(publicDevice(device,'live',10001,20000).lifecycle,'online');
+assert.equal(canActuate(device,'relay','live',10001,20000),'unsupported');
+assert.equal(publicDevice(device,'live',31000,20000).online,false);
+console.log("PASS v1.4: status, telemetry, LWT, heartbeat, offline, no fake actuators");
