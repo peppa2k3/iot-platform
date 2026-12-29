@@ -12,6 +12,8 @@ import sys
 import time
 import warnings
 
+from flash_tools import build_upload, flash_prebuilt
+
 ROOT = Path(__file__).resolve().parent
 PREFIX = struct.Struct("<33s129s25s33s64s194x")
 HEADER = struct.Struct("<4sII")
@@ -89,7 +91,10 @@ def main():
     from serial.tools import list_ports
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--monitor", action="store_true")
+    parser.add_argument("--prebuilt", action="store_true", help="Use verified local images, no compilation")
     args = parser.parse_args()
+    if args.prebuilt:
+        print("NAP SAN ESP32-S3 N16R8 | iot v0.3.0 | khong bien dich")
     if not sys.stdin.isatty():
         raise RuntimeError("Open an interactive terminal.")
     ports = list(list_ports.comports())
@@ -117,7 +122,10 @@ def main():
             raise ValueError("Kiem tra lai duong dan iot-ca.crt.")
         pem = checked_ca(ca_path.read_text(encoding="ascii"), input("SHA-256 CA tren Web Owner: "))
     if action in ("1", "4"):
-        pio("run", "-e", "iot", "-t", "upload", "--upload-port", port)
+        if args.prebuilt:
+            flash_prebuilt(port)
+        else:
+            build_upload(port)
     if action in ("1", "2"):
         warnings.simplefilter("error", getpass.GetPassWarning)
         device = input("Device ID da dang ky (VD esp32-s3-01): ").strip()
@@ -148,5 +156,7 @@ if __name__ == "__main__":
         sys.exit("Kiem tra file CA PEM va dung terminal rieng ho tro nhap mat khau an.")
     except (ValueError, RuntimeError) as exc:
         sys.exit(str(exc))
-    except (OSError, ImportError, subprocess.CalledProcessError):
+    except subprocess.CalledProcessError:
+        sys.exit("Lenh nap hoac Monitor that bai. Xem thong bao ngay phia tren.")
+    except (OSError, ImportError):
         sys.exit("Kiem tra PlatformIO, duong dan, COM va cap USB. Dong cac Monitor khac.")

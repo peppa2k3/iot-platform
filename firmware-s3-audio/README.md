@@ -25,6 +25,18 @@ Bản này dùng USB-UART, Wi-Fi 2,4 GHz, MQTT qua TLS và âm thanh I2S 16 kHz.
 
 Mục 1 và 4 ghi đè firmware hiện tại. Nếu đã nạp xong nhưng bước nhập cấu hình lỗi, chọn mục 2. Khi dùng tài khoản Windows có PlatformIO ở vị trí khác, dùng Python trong môi trường PlatformIO để chạy `python setup_device.py`. Trên Linux/macOS cũng dùng cách này. Không chạy `Upload-Audio.cmd` khi cần kết nối mạng, file đó nạp bản audio offline.
 
+### Khi Windows báo lỗi CreateProcess lúc biên dịch
+
+Nếu lỗi nằm sau dòng Compiling và trước Uploading, board chưa nhận firmware mới. Không cần xóa Flash, đổi chứng chỉ hay cài lại cổng COM. Dùng Setup-Device.cmd để build với đường dẫn SDK rút gọn. Trên Windows, công cụ tạm ánh xạ thư mục chứa packages vào một ký tự ổ đĩa trống bằng subst trong thời gian build và upload rồi gỡ ánh xạ. Không thay đổi thiết lập PlatformIO toàn máy. Nếu vẫn lỗi, kiểm tra bộ toolchain-xtensa-esp32s3, nhất là cc1plus.exe. Đây cũng có thể là lỗi gói công cụ cục bộ.
+
+Để nạp trên máy có PlatformIO và esptool 4.x nhưng không có trình biên dịch hoạt động, tạo gói trên máy build tốt bằng lệnh sau tại thư mục firmware-s3-audio.
+
+```sh
+python make_kit.py ../ESP32-S3-N16R8-IoT-v0.3.0-Windows.zip
+```
+
+Chép ZIP sang máy Windows, giải nén toàn bộ, chạy **Nap-S3.cmd** và chọn 1. Gói chỉ dùng USB-UART cho ESP32-S3 N16R8, kiểm tra SHA-256 của 4 tệp trước khi gọi esptool. Các vùng ghi là bootloader 0x0, partition table 0x8000, boot_app0 0xe000 và firmware 0x10000. Không ghi đè vùng NVS khi flash. Bước cấu hình USB của mục 1 vẫn thay cấu hình mạng sau khi nạp. Chỉ dùng gói từ nguồn tin cậy.
+
 ## Đổi Wi-Fi bằng điện thoại
 
 Sau khi đã cấu hình qua USB, gõ `w` hoặc giữ BOOT (GPIO0) 5 giây **khi chương trình đang chạy**, không nhấn RST. ESP tạm ngắt MQTT và mở Wi-Fi `Danisa-<id>` trong tối đa 5 phút (ID dài lấy 25 ký tự cuối). Kết nối bằng mã AP riêng đã lưu, chọn giữ kết nối khi điện thoại báo không có Internet. Nếu trang không tự mở, truy cập [http://192.168.4.1/](http://192.168.4.1/). Nhập tên và mật khẩu mạng 2,4 GHz, chọn Thử kết nối. Mạng cấu hình biến mất khi ESP thử mạng mới.

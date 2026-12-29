@@ -14,6 +14,7 @@ for expected in "matches 5/5" "matches 0/1" "MIC slot1 AC ACTIVITY" "PLAY x4" "g
  grep -F "$expected" "$tmp/log" || { cat "$tmp/log"; exit 1; }
 done
 build network.cpp -o "$tmp/network"
+python3 -B flash.py
 python3 -B provision.py > "$tmp/frame"
 "$tmp/network" < "$tmp/frame" > "$tmp/wire"
 node contract.mjs < "$tmp/wire"
