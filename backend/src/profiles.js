@@ -121,7 +121,7 @@ export const ack3=z.union([
 export function completion(c,ack) {
   if(ack.phase==='failed')return {status:'failed',error:ack.error};
   for(const key of ['state','quality','volume']){
-    if(key in c.params&&ack.result[key]!==c.params[key])return {status:'failed',error:'state_mismatch'};
+    if(key in (c.params ?? {})&&ack.result[key]!==c.params[key])return {status:'failed',error:'state_mismatch'};
   }
   if(ack.result.played===false)return {status:'failed',error:'playback_failed'};
   return {status:'acked',result:ack.result};

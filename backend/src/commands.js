@@ -15,7 +15,7 @@ const schema=new mongoose.Schema({
   protocolVersion:Number, action:String, params:Object, result:Object, phase:String, requestId:String, policyRevision:String,
   status:{type:String,default:'pending'},attempts:{type:Number,default:0},error:String,
   createdAt:{type:Date,default:Date.now},sentAt:Date,doneAt:Date,expiresAt:Date,
-},{versionKey:false});
+}, {versionKey:false, minimize:false}); // Preserve params: {} for v3 commands without arguments.
 schema.index({deviceId:1,createdAt:-1});
 schema.index({deviceId:1,target:1},{unique:true,partialFilterExpression:{status:'pending'}});
 schema.index({deviceId:1,requestId:1},{unique:true,partialFilterExpression:{requestId:{$type:'string'}}});
@@ -26,7 +26,7 @@ export const httpError=(status,code)=>Object.assign(new Error(code),{status,code
 export function publicCommand(c) { const {brokerEpoch,policyRevision, ...out}=c; return out; }
 export function envelope(c) {
   if(c.protocolVersion===3)return {
-    protocolVersion:3,id:c._id,bootId:c.bootId,action:c.action,params:c.params,
+    protocolVersion:3,id:c._id,bootId:c.bootId,action:c.action,params:c.params ?? {},
     issuedAt:new Date(c.createdAt).toISOString(),expiresAt:new Date(c.expiresAt).toISOString(),
   };
   return {protocolVersion:2, id:c._id, bootId:c.bootId, target:c.target, state:c.state,
