@@ -95,7 +95,7 @@ revision="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 # publication must never rebuild or relabel after qualification.
 common_labels=(--label org.opencontainers.image.source=https://github.com/peppa2k3/iot-platform
   --label "org.opencontainers.image.revision=$revision"
-  --label org.opencontainers.image.version=1.4-owner-management)
+  --label org.opencontainers.image.version=1.5-device-profiles)
 docker build -f Dockerfile.real "${common_labels[@]}" --label io.github.peppa2k3.iot-platform.role=app -t iot-real-app:test .
 docker build "${common_labels[@]}" --label io.github.peppa2k3.iot-platform.role=provisioner -t iot-provisioner:test provisioner
 # Emulate legacy credential migration, preserving the pinned image's $7$ hash.
