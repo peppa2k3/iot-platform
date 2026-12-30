@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 REPO = "peppa2k3/iot-platform"
 BASE = "https://ghcr.io/v2/" + REPO
 SOURCE = "https://github.com/" + REPO
-VERSION = "1.4-owner-management"
+VERSION = "1.5-device-profiles"
 ROLE_LABEL = "io.github.peppa2k3.iot-platform.role"
 USERS = {"app": "1000:1000", "provisioner": "10001:10001"}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
