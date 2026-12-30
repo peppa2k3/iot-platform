@@ -19,13 +19,13 @@ Bản **-env** dùng environment.v1 (chỉ đọc), **-relay** dùng relay.v1, *
 ## Nâng cấp S3 N16R8 đang kết nối v0.3.0
 
 1. Đăng nhập [Web Owner](https://iot.techreview.io.vn) → Quản lý thiết bị → Hồ sơ và quyền điều khiển. Chọn đúng ID cũ, **audio.v1**, **esp32-s3-n16r8**. Ban đầu chỉ cấp **audio.testTone** và **audio.volume**. Lưu. V3 khóa điều khiển v2 trên ID này.
-2. Đóng Serial Monitor. Giữ sơ đồ đã chạy ở bản audio cũ. Dùng ZIP **s3-n16r8-audio-v0.4.0-USB.zip** đã giải nén hoặc thư mục firmware-esp32 của source. Chạy **Setup-Device.cmd** → COM của USB-UART (ví dụ COM5) → **4** → chọn **s3-n16r8-audio** nếu dùng source → kiểm tra tên và gõ **NAP**. Không erase flash. Giữ NVS s3audio/cfg3, ba mạng, mã AP, CA và mật khẩu MQTT như trước.
+2. Đóng Serial Monitor. Giữ sơ đồ đã chạy ở bản audio cũ. Dùng ZIP **s3-n16r8-audio-v0.4.0-USB2.zip** đã giải nén hoặc thư mục firmware-esp32 của source. Chạy **Setup-Device.cmd** → COM của USB-UART (ví dụ COM5) → **4** → chọn **s3-n16r8-audio** nếu dùng source → kiểm tra tên và gõ **NAP**. Không erase flash. Giữ NVS s3audio/cfg3, ba mạng, mã AP, CA và mật khẩu MQTT như trước.
 3. Monitor → RST nếu cần → gõ **n** và **s**. Kiểm tra đúng board, phiên bản và MQTT TLS connected. Sau vài giây Web cần hiển thị online, matched, báo cáo mới và các lệnh được cấp. Thử âm lượng 25 và phát hai tiếng thử. Sau khi kiểm tra quyền riêng tư, Owner có thể cấp thêm **audio.measure** và **audio.loopback**.
 4. Trên Web thử đo 3 giây khi nói gần mic rồi thu phát tại chỗ 3 giây. Xem peak, gaps và lịch sử lệnh. Nếu không thấy nút, kiểm tra ID, board, profile, danh sách quyền, tài khoản Owner, ready và busy. Không dùng lại ID v3 cho bản v2. Khi cần quay lại bản cũ, dùng ID v2 riêng.
 
 ## Nạp mới trên Windows
 
-- Cài PlatformIO IDE trong VS Code. Với source, mở thư mục firmware-esp32 và chạy lệnh sau từ PowerShell. Trình nạp tạm rút ngắn đường dẫn SDK trên Windows. Nếu GCC lỗi CreateProcess, dùng ZIP đúng tên board được tạo bởi workflow **ESP32 firmware**. Giải nén từng gói ra thư mục riêng. Gói USB dùng esptool 4.x sẵn có của PlatformIO, bỏ qua biên dịch. Chỉ dùng code và ZIP từ nguồn tin cậy.
+- Cài PlatformIO IDE trong VS Code. Với source, mở thư mục firmware-esp32 và chạy lệnh sau từ PowerShell. Trình nạp tạm rút ngắn đường dẫn SDK trên Windows. Nếu GCC lỗi CreateProcess, dùng ZIP đúng tên board được tạo bởi workflow **ESP32 firmware**. Giải nén từng gói ra thư mục riêng. Gói **USB2** giữ nguyên firmware v0.4.0 và kèm esptool 4.5.1 trong thư mục tools (mã nguồn và giấy phép ở tools/LICENSE). Giải nén cả thư mục tools cùng Setup-Device.cmd. Gói dùng Python và pyserial của PlatformIO. Không cần cài riêng esptool, GCC hoặc đổi biến môi trường. Trước khi ghi, trình nạp in phiên bản và đường dẫn công cụ đã chạy thử. Khi thiếu công cụ đi kèm, trình nạp tìm trong thư mục packages tùy chỉnh và mặc định. Nếu không tìm được, hãy giải nén lại ZIP USB2 vào thư mục trống. Chỉ dùng code và ZIP từ nguồn tin cậy.
 
   ```powershell
   .\Setup-Device.cmd

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -68,16 +69,51 @@ def build_upload(port, target="iot", root=ROOT):
                        cwd=root, env=env, check=True)
 
 
+def package_roots():
+    """A stale Windows override must not hide the default PlatformIO tools."""
+    default_core = Path.home() / ".platformio"
+    configured_core = Path(os.getenv("PLATFORMIO_CORE_DIR") or default_core)
+    roots = [packages(), configured_core / "packages", default_core / "packages"]
+    python_env = Path(sys.executable).parent.parent
+    if python_env.name.lower() == "penv":
+        roots.append(python_env.parent / "packages")
+    return list(dict.fromkeys(p for p in roots if p.is_absolute()))
+
+
+def tool_candidates():
+    yield ROOT / "tools" / "esptool.py"
+    for base in package_roots():
+        try:
+            folders = [base / "tool-esptoolpy@1.40501.0", base / "tool-esptoolpy",
+                       *sorted(base.glob("tool-esptoolpy@*"))]
+        except OSError:
+            continue
+        for folder in dict.fromkeys(folders):
+            yield folder / "esptool.py"
+
+
 def esptool_path():
-    base = packages()
-    for folder in [base / "tool-esptoolpy@1.40501.0", base / "tool-esptoolpy",
-                   *sorted(base.glob("tool-esptoolpy@*"))]:
-        script = folder / "esptool.py"
-        if script.is_file() and (folder / "package.json").is_file():
-            info = json.loads((folder / "package.json").read_text(encoding="utf-8"))
-            if info.get("name") == "tool-esptoolpy" and info.get("version","").startswith("1.4"):
+    # Probe the actual CLI without a COM port. The package manager version
+    # is not the esptool version, and an installation can be incomplete.
+    for script in tool_candidates():
+        try:
+            if not script.is_file():
+                continue
+            probe = subprocess.run([sys.executable, str(script), "version"],
+                                   cwd=ROOT, timeout=12, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, check=False)
+            match = re.search(rb"(?m)^4\.\d+(?:\.\d+)?\s*$", probe.stdout)
+            if probe.returncode == 0 and match:
+                print("esptool", match.group().strip().decode("ascii"), "|", script, flush=True)
                 return script
-    raise RuntimeError("Khong tim thay esptool 4.x cua PlatformIO. Kiem tra thu muc .platformio/packages.")
+            print("Bo qua esptool khong tuong thich:", script)
+        except (OSError, subprocess.TimeoutExpired):
+            print("Khong chay duoc:", script)
+    print("Da kiem tra:", ROOT / "tools", *package_roots(), sep="\n  ")
+    raise RuntimeError(
+        "Khong co esptool 4.x chay duoc. Chua ghi flash. Giai nen lai toan bo ZIP USB2 "
+        "hoac chay trong PlatformIO Terminal: "
+        "pio pkg install --global --tool platformio/tool-esptoolpy@1.40501.0")
 
 
 def flash_command(port, root, tool, chip="esp32s3", size="16MB", freq="80m"):

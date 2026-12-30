@@ -20,3 +20,4 @@ build "${audio[@]}" wire.cpp
 build "${audio[@]}" -I../../firmware-s3-audio/test_native/mock audio.cpp
 "$temp/check"
 python3 -B installer_test.py
+python3 -B discovery.py
