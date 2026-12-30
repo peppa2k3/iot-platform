@@ -1,0 +1,62 @@
+name: ESP32 firmware
+on:
+  push:
+    paths: ['firmware-esp32/**', 'firmware-common/**', 'firmware-s3-audio/**', 'firmware/include/command_protocol.h', 'backend/src/profiles.js', 'backend/src/protocol.js', '.github/workflows/esp32.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: esp32-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --ignore-scripts
+      - run: sudo apt-get update -qq && sudo apt-get install -y libcjson-dev
+      - run: python -m pip install pyserial==3.5
+      - run: bash firmware-s3-audio/test_native/run.sh
+      - run: bash firmware-esp32/tests/run.sh
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [s3-n16r8, s3, esp32, c3, s2, cam]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install platformio==6.1.19
+      - name: Build and package using the same target list as Windows
+        working-directory: firmware-esp32
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          from make_kit import build,TARGETS
+          for name,(board,profile) in TARGETS.items():
+              if board == os.environ['FAMILY']:
+                  build(name, Path('kits'))
+          PY
+      - if: matrix.family == 's3-n16r8'
+        run: pio run -d firmware-s3-audio -e iot -e audio -e check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ESP32-${{ matrix.family }}-USB
+          path: firmware-esp32/kits/*.zip
+          if-no-files-found: error
+          compression-level: 0

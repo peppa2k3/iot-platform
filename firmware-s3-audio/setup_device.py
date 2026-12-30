@@ -74,7 +74,7 @@ def transfer(port, packet):
     port.reset_input_buffer()
     port.write(b"@")
     if not wait_line(port, b"S3CFG3 READY", 18):
-        raise RuntimeError("Khong dung firmware iot v0.3.0, COM ban hoac USB loi. Chua gui mat khau.")
+        raise RuntimeError("Khong dung firmware USB CFG3, COM ban hoac USB loi. Chua gui mat khau.")
     if port.write(packet) != len(packet):
         raise RuntimeError("USB ghi thieu. Chay lai buoc cau hinh.")
     port.flush()
@@ -82,25 +82,25 @@ def transfer(port, packet):
         raise RuntimeError("Chua xac nhan luu. Kiem tra USB, CA va NVS. Chay lai muc 2.")
 
 
-def pio(*args):
-    subprocess.run([sys.executable, "-m", "platformio", *args], cwd=ROOT, check=True)
+def pio(*args, root=ROOT):
+    subprocess.run([sys.executable, "-m", "platformio", *args], cwd=root, check=True)
 
 
-def main():
+def main(project=None):
     import serial
     from serial.tools import list_ports
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--monitor", action="store_true")
     parser.add_argument("--prebuilt", action="store_true", help="Use verified local images, no compilation")
     args = parser.parse_args()
-    if args.prebuilt:
+    if args.prebuilt and not project:
         print("NAP SAN ESP32-S3 N16R8 | iot v0.3.0 | khong bien dich")
     if not sys.stdin.isatty():
         raise RuntimeError("Open an interactive terminal.")
     ports = list(list_ports.comports())
     for p in ports:
         print(p.device, p.description)
-    port = input("Cong USB-UART cua S3 (VD COM5): ").strip()
+    port = input("Cong USB-UART (VD COM5): ").strip()
     port = next((p.device for p in ports if p.device.lower() == port.lower()), None)
     if not port:
         raise ValueError("Khong tim thay cong. Kiem tra cap USB data va dong Serial Monitor.")
@@ -108,12 +108,14 @@ def main():
         action = "3"
     else:
         print("1. Nap iot + cau hinh moi (thay firmware, thay cau hinh cu)")
-        print("2. Chi cau hinh lai iot v0.3.0 (thay CA, MQTT, Wi-Fi va ma AP)")
+        print("2. Chi cau hinh lai qua USB (thay CA, MQTT, Wi-Fi va ma AP)")
         print("3. Mo Serial Monitor, giu nguyen")
-        print("4. Chi nap iot, giu cau hinh v0.3.0 trong NVS")
+        print("4. Chi nap iot, giu cau hinh cung loai trong NVS")
         action = input("Chon 1/2/3/4, Enter de huy: ").strip()
     if action not in ("1", "2", "3", "4"):
         return
+    if project and action in ("1", "4"):
+        target = project.choose(args.prebuilt)
     if action in ("1", "2"):
         print("Owner > Quan ly thiet bi. Dung CA va mat khau RIENG cua thiet bi.")
         print("MQTT TLS:", HOST, "8883")
@@ -122,7 +124,9 @@ def main():
             raise ValueError("Kiem tra lai duong dan iot-ca.crt.")
         pem = checked_ca(ca_path.read_text(encoding="ascii"), input("SHA-256 CA tren Web Owner: "))
     if action in ("1", "4"):
-        if args.prebuilt:
+        if project:
+            project.upload(port, target, args.prebuilt)
+        elif args.prebuilt:
             flash_prebuilt(port)
         else:
             build_upload(port)
@@ -143,12 +147,13 @@ def main():
         print("Khong chia se ma hoac anh chup cua so nay.")
         input("Nhan Enter sau khi luu ma de mo Monitor...")
     print("Nhan RST neu can. n: trang thai, w: doi Wi-Fi, h: menu, Ctrl+C: thoat")
-    pio("device", "monitor", "--port", port, "--baud", "115200")
+    pio("device", "monitor", "--port", port, "--baud", "115200",
+        root=project.ROOT if project else ROOT)
 
 
-if __name__ == "__main__":
+def run(project=None):
     try:
-        main()
+        main(project)
     except (KeyboardInterrupt, EOFError):
         print("Cancelled.")
         sys.exit(1)
@@ -160,3 +165,7 @@ if __name__ == "__main__":
         sys.exit("Lenh nap hoac Monitor that bai. Xem thong bao ngay phia tren.")
     except (OSError, ImportError):
         sys.exit("Kiem tra PlatformIO, duong dan, COM va cap USB. Dong cac Monitor khac.")
+
+
+if __name__ == "__main__":
+    run()

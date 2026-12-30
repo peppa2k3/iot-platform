@@ -1,5 +1,7 @@
 # IoT Smart Control Platform
 
+> **Firmware ESP32 v0.4.0 cho server v1.5** — [Chọn bản và nạp USB](firmware-esp32/README.md) · [Hồ sơ v3](docs/DEVICE-PROFILES.md). Các hướng dẫn v1.3 và v1.4 bên dưới dành cho thiết bị cũ.
+
 > **v1.4 Owner Management (nhánh phát triển):** quản lý vòng đời thiết bị MQTT, người dùng, chứng chỉ và onboarding trực tiếp từ UI. Bản này là ứng viên đang được kiểm thử, chưa thay production v1.3. Xem [hướng dẫn quản lý và vận hành](docs/OWNER-MANAGEMENT.md) và [thiết kế migration/release](docs/v1.4-host-release-design.md). Các bước script bên dưới là môi trường phát triển/legacy v1.3, không phải quy trình quản lý thiết bị v1.4.
 
 > **Nhánh vận hành thật v1.3:** xem [chuẩn bị server ESP32 thật](docs/REAL-DEVICE-DEPLOY.md) và [hướng dẫn tạo secrets, build/flash ESP32](firmware/README.md). Không gọi máy chủ demo là broker vận hành. CI phát hành image thật nhưng không tự mở cổng hoặc thay thế demo.

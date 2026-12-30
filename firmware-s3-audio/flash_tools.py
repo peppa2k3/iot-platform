@@ -56,16 +56,16 @@ def build_environment():
                 print("Close programs using", drive, "then run: subst", drive, "/D")
 
 
-def build_upload(port):
+def build_upload(port, target="iot", root=ROOT):
     with build_environment() as env:
-        cmd = [sys.executable, "-m", "platformio", "run", "-e", "iot"]
+        cmd = [sys.executable, "-m", "platformio", "run", "-e", target]
         try:
-            subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+            subprocess.run(cmd, cwd=root, env=env, check=True)
         except subprocess.CalledProcessError as error:
             raise RuntimeError("BUILD FAILED before upload. For CreateProcess errors, use "
-                               "the prebuilt S3 kit or check toolchain-xtensa-esp32s3 (cc1plus.exe).") from error
+                               "a matching USB kit or check the board toolchain (cc1plus.exe).") from error
         subprocess.run(cmd + ["-t", "upload", "--upload-port", port],
-                       cwd=ROOT, env=env, check=True)
+                       cwd=root, env=env, check=True)
 
 
 def esptool_path():
@@ -80,14 +80,16 @@ def esptool_path():
     raise RuntimeError("Khong tim thay esptool 4.x cua PlatformIO. Kiem tra thu muc .platformio/packages.")
 
 
-def flash_command(port, root, tool):
+def flash_command(port, root, tool, chip="esp32s3", size="16MB", freq="80m"):
     folder = root / "images"
     expected = json.loads((folder / "sha256.json").read_text(encoding="ascii"))
-    cmd = [sys.executable, str(tool), "--chip", "esp32s3", "--port", port,
+    cmd = [sys.executable, str(tool), "--chip", chip, "--port", port,
            "--baud", "57600", "--before", "default_reset", "--after", "hard_reset",
-           "write_flash", "-z", "--flash_mode", "dio", "--flash_freq", "80m",
-           "--flash_size", "16MB"]
+           "write_flash", "-z", "--flash_mode", "dio", "--flash_freq", freq,
+           "--flash_size", size]
     for offset, name in IMAGES:
+        if name == "bootloader.bin" and chip in ("esp32", "esp32s2"):
+            offset = "0x1000"
         path = folder / name
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected.get(name):
             raise RuntimeError("File thieu hoac sai SHA-256: " + name + ". Giai nen lai goi goc.")

@@ -4,7 +4,7 @@
 
 Giữ ID, mật khẩu MQTT, CA và firmware v2 cũ. Thiết bị không gán hồ sơ tiếp tục hoạt động theo v2. S3 Audio v0.3.0 chỉ gửi RSSI nên dashboard hiển thị chưa phân loại. Để nhận diện thủ công trên bản server mới, vào **Quản lý thiết bị → Hồ sơ và quyền điều khiển**, chọn Âm thanh và `esp32-s3-n16r8`. Để trống lệnh. Web sẽ báo cần nâng cấp v3. Thử phần cứng qua `Monitor.cmd` với `m`, `t`, `r`.
 
-**Chỉ gán hồ sơ v3 khi chấp nhận khóa điều khiển v2 của ID đó.** Nếu vẫn dùng DHT, relay hoặc PC v2, giữ thiết lập cũ. Firmware hiện có trong repo chưa phát v3. Những tên board dưới đây là hợp đồng kết nối phía server, không phải danh sách file BIN. Phiên bản này chưa truyền media, phát file, xem ảnh, OTA hoặc nạp từ trình duyệt.
+**Chỉ gán hồ sơ v3 khi chấp nhận khóa điều khiển v2 của ID đó.** Nếu vẫn dùng DHT, relay hoặc PC v2, giữ thiết lập cũ. [Firmware ESP32 v0.4.0](../firmware-esp32/README.md) phát v3. Đối chiếu bảng build trong hướng dẫn nạp vì server hỗ trợ nhiều board hơn firmware giai đoạn 1. Phiên bản này chưa truyền media, phát file, xem ảnh, OTA hoặc nạp từ trình duyệt.
 
 ## Đăng ký v3
 
