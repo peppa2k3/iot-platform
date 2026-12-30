@@ -1,7 +1,7 @@
-name: Owner-managed IoT candidate (publish only)
+name: IoT v1.5 device profiles (publish only)
 on:
   push:
-    branches: [deploy/v1.4-owner-management]
+    branches: [deploy/v1.5-device-profiles]
 permissions:
   contents: read
   packages: write
