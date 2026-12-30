@@ -18,7 +18,10 @@ MANAGER = "iot-provisioner"
 BACKEND = "backend"
 DEVICE_ROLE = "iot-device"
 ROLES = {MANAGER: "iot-provisioner", BACKEND: "iot-backend"}
-MAX_DEVICES = 16
+MAX_DEVICES = int(os.environ.get("IOT_MAX_DEVICES", "16"))
+if not 1 <= MAX_DEVICES <= 64:
+    raise SystemExit("IOT_MAX_DEVICES must be in 1..64")
+PAGE_SIZE = 18
 CONNECT_TIMEOUT = 5
 READY_TIMEOUT = 6
 REQUEST_TIMEOUT = 6
@@ -282,7 +285,21 @@ class CredentialManager:
 
     @staticmethod
     def list_in(session):
-        return parse_clients(session.request("listClients", verbose=True, count=MAX_DEVICES+3, offset=0))
+        # Keep each verbose reply below the broker packet budget. Validate
+        # the entire inventory (including service accounts) before exposing it.
+        rows, total = [], None
+        while total is None or len(rows) < total:
+            page = session.request("listClients", verbose=True, count=PAGE_SIZE, offset=len(rows))
+            if not isinstance(page, dict) or type(page.get("totalCount")) is not int:
+                raise unavailable("inventory_shape")
+            if total is None:
+                total = page["totalCount"]
+            batch = page.get("clients")
+            if (page["totalCount"] != total or not 2 <= total <= MAX_DEVICES + 2
+                    or not isinstance(batch, list) or len(batch) != min(PAGE_SIZE, total - len(rows))):
+                raise unavailable("inventory_count")
+            rows.extend(batch)
+        return parse_clients({"clients": rows, "totalCount": total})
 
     def list(self):
         with self.session_factory() as session:
@@ -389,7 +406,10 @@ class Handler(BaseHTTPRequestHandler):
             self.authorize()
             if self.path != "/v1/devices":
                 raise Fault(404, "not_found")
-            self.reply(200, {"devices": self.server.manager.list()})
+            inventory = {"devices": self.server.manager.list()}
+            if MAX_DEVICES != 16:
+                inventory["maxDevices"] = MAX_DEVICES
+            self.reply(200, inventory)
         except Fault as err:
             if err.status == 503:
                 diagnostic(err.reason)

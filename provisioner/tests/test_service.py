@@ -189,4 +189,23 @@ class HttpTests(unittest.TestCase):
                          (200, {"device":{"id":"esp-01","enabled":False}}))
 
 
+
+class InventoryPages(unittest.TestCase):
+    def test_complete_paginated_inventory_and_changing_total(self):
+        broker = FakeBroker()
+        for i in range(62):
+            broker.rows['node-%02d' % i] = (s.DEVICE_ROLE, True)
+        def page(command, offset, count, **fields):
+            data = broker.request(command)
+            data["clients"] = data["clients"][offset:offset + count]
+            return data
+        with patch.object(s, 'MAX_DEVICES', 64):
+            session = SimpleNamespace(request=Mock(side_effect=page))
+            self.assertEqual(len(s.CredentialManager.list_in(session)), 62)
+            self.assertEqual(session.request.call_count, 4)
+            session.request = Mock(side_effect=[page('listClients', 0, 18), {'totalCount': 63, 'clients': []}])
+            with self.assertRaises(s.Fault):
+                s.CredentialManager.list_in(session)
+
+
 if __name__ == "__main__": unittest.main()

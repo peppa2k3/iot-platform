@@ -183,3 +183,18 @@ it('demo profile visibly marks synthetic data, hides logout and exposes no devic
   expect(screen.queryByRole('button',{name:'Bật Đèn LED'})).toBeNull();
   expect(screen.queryByRole('button',{name:'Đã xem'})).toBeNull();
 });
+
+it('audio shows health and permitted controls, never DHT history, and blocks mismatched devices',async()=>{
+ const audio={_id:'audio-lab',deviceType:'audio',online:true,protocolVersion:3,compatibility:'matched',
+   bootId:'session',controlReady:true,reportReady:true,actions:['audio.testTone'],availableActions:['audio.testTone'],
+   telemetry:{micReady:true,speakerReady:true,peak:425}};
+ lists=[audio];
+ render(<App me={user} onLogout={vi.fn()}/>);
+ act(()=>Stream.latest.open());
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Thử loa'}).disabled).toBe(false));
+ expect(screen.queryByText('Nhiệt độ hiện tại')).toBeNull();
+ expect(count('/telemetry?')).toBe(0);
+ act(()=>Stream.latest.emit('message',{...audio,compatibility:'profile_mismatch',controlReady:false,availableActions:[]}));
+ expect(screen.queryByRole('button',{name:'Thử loa'})).toBeNull();
+ expect(screen.getByText(/Sai hồ sơ/)).toBeTruthy();
+});

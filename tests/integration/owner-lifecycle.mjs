@@ -1,4 +1,5 @@
 /* Real TLS provisioning regression. Run only on the isolated CI stack. */
+import {audioBinding,profileRoundTrip} from "./profile-roundtrip.mjs";
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID, randomBytes, X509Certificate } from 'node:crypto';
@@ -255,7 +256,7 @@ try {
   for(let i=0;i<13;i++){
     if(i===8)await sleep(61000); // API credentialBudget 12 writes/min
     const boundaryId='fleet-ci-'+String(i).padStart(23,'0');
-    const issue=credential(await(await request(path,{method:'POST',expected:201,body:{deviceId:boundaryId}})).json(),boundaryId);
+    const issue=credential(await(await request(path,{method:'POST',expected:201,body:{deviceId:boundaryId,...(i===0?{binding:audioBinding}:{})}})).json(),boundaryId);
     const peer=await connect(issue);
     boundaryClients.push({peer,id:boundaryId});
   }
@@ -282,6 +283,7 @@ try {
   // All 13 issued identities independently authenticate simultaneously. Test
   // subscription isolation using ordinary synthetic device credentials only.
   const peer=boundaryClients[0].peer;
+  await profileRoundTrip(boundaryClients[0],request,wait);
   const own=await peer.subscribeAsync('iot/'+boundaryClients[0].id+'/cmd',{qos:1});
   assert.equal(own[0].qos,1);
   try {

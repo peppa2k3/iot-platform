@@ -1,10 +1,12 @@
+import { status3,telemetry3,ack3,actionBody,describe,actionable } from './profiles.js';
 import { z } from 'zod';
 
 export const idSchema = z.string().regex(/^[a-z0-9-]{3,32}$/).refine(v => v !== 'backend');
 export const PC_TASK = /^(?:lock|shutdown|app:[a-z0-9-]{1,24})$/;
 export const isMomentary = t => t === 'wake' || PC_TASK.test(t);
-export const commandBody = z.object({ target: z.enum(['led','buzzer','relay','fan','wake','lock','shutdown']).or(z.string().regex(/^app:[a-z0-9-]{1,24}$/)), state: z.boolean() }).strict()
+const command2 = z.object({ target: z.enum(['led','buzzer','relay','fan','wake','lock','shutdown']).or(z.string().regex(/^app:[a-z0-9-]{1,24}$/)), state: z.boolean() }).strict()
   .refine(v => !isMomentary(v.target) || v.state, 'Momentary commands must be explicitly enabled');
+export const commandBody=z.union([command2,actionBody]);
 const session = z.string().uuid();
 const sensor = z.enum(['ok','error','unknown']);
 const version = { protocolVersion:z.literal(2), bootId:session };
@@ -22,13 +24,14 @@ const report = z.union([
 ]);
 export const ackSchema=z.object({id:z.string().uuid(),bootId:session,protocolVersion:z.literal(2).optional(),ok:z.boolean(),state:z.boolean().optional(),error:z.string().regex(/^[a-z][a-z0-9_]{0,63}$/).optional()}).strict();
 const schemas={status:z.union([live,legacyStatus]),telemetry:report,ack:ackSchema};
+const schemas3={status:status3,telemetry:telemetry3,ack:ack3};
 const topicRe=/^iot\/([a-z0-9-]{3,32})\/(status|telemetry|ack)$/;
 export function parsePacket(topic, buf, retain) {
   const m=topicRe.exec(topic);
   // Retained messages are snapshots, not evidence of a live connection or fresh state/ACK.
-  if (!m || m[1]==='backend' || retain || buf.length>4096) return null;
+  if (!m || ['backend','iot-provisioner'].includes(m[1]) || retain || buf.length>4096) return null;
   let raw; try { raw=JSON.parse(buf.toString()); } catch {return null;}
-  const parsed=schemas[m[2]].safeParse(raw);
+  const parsed=(raw?.protocolVersion===3?schemas3:schemas)[m[2]].safeParse(raw);
   return parsed.success ? {id:m[1],kind:m[2],data:parsed.data} : null;
 }
 export const hasSample = d => Number.isFinite(d.temperature) && Number.isFinite(d.humidity);
@@ -38,23 +41,29 @@ export const isFresh = (date, now, ms) => {
 };
 export function canActuate(d, target, epoch, now, ms) {
   if (!d?.online || !isFresh(d.lastSeen,now,ms) || !epoch || d.presenceEpoch!==epoch) return 'device_offline';
-  if (d.protocolVersion!==2 || !d.bootId) return 'upgrade_required';
+  if (![2,3].includes(d.protocolVersion) || !d.bootId) return 'upgrade_required';
   if (d.reportEpoch!==epoch || !isFresh(d.lastReportAt,now,ms)) return 'state_unknown';
+  if(d.protocolVersion===3)return actionable(d,target)?null:'unsupported';
+  if(d.binding)return 'upgrade_required';
   const t=d.telemetry;
   if (PC_TASK.test(target)) return t?.tasks?.includes(target) ? null:'unsupported';
   if (target==='wake') return !t?.tasks && t?.wake===true ? null:'unsupported';
   return !t?.tasks && typeof t?.[target]==='boolean' ? null:'unsupported';
 }
-export function publicDevice(row, epoch, now, ms) {
-  const {presenceEpoch,reportEpoch,blockedBootId,...out}=row;
+export function publicDevice(d, epoch, now, ms) {
+  const {presenceEpoch,reportEpoch,blockedBootId,retiredBootIds,policyRevision,...out}=d;
   out.online=!!out.online && !!epoch && presenceEpoch===epoch && isFresh(out.lastSeen,now,ms);
-  out.controlReady=out.online && out.protocolVersion===2 && reportEpoch===epoch && isFresh(out.lastReportAt,now,ms);
+  Object.assign(out,describe(d));
+  out.reportReady=out.online && reportEpoch===epoch && isFresh(out.lastReportAt,now,ms);
+  out.availableActions=out.reportReady?out.actions.filter(a=>actionable(d,a)):[];
+  out.controlReady=out.reportReady && (out.protocolVersion===3?out.availableActions.length>0:
+    out.protocolVersion===2&&!d.binding);
   out.firstSeen=out.firstSeen??out.lastSeen??null;
   out.location=out.location??out.room??'';
   out.group=out.group??'';
   out.commissioned=out.commissioned===true;
   out.lifecycle=out.enrolledAt&&!out.enrollmentSeenAt?'pending':out.online?'online':out.firstSeen?'offline':'pending';
-  if(out.lifecycle==='pending'){out.online=false;out.controlReady=false;}
+  if(out.lifecycle==='pending'){out.online=false;out.controlReady=false;out.reportReady=false;out.availableActions=[];}
   out.sensorReady=out.online && reportEpoch===epoch && out.sensorState==='ok' && hasSample(out.telemetry??{}) && isFresh(out.lastTelemetryAt,now,ms);
   return out;
 }

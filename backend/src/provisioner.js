@@ -7,7 +7,11 @@ import { bus,log } from './core.js';
 export const credentialRegistryEnabled=!!config.IOT_PROVISION_URL;
 export const managedId=z.string().regex(/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/).refine(id=>!['backend','iot-provisioner'].includes(id));
 const record=z.object({id:managedId,enabled:z.boolean()}).strict();
-const inventory=z.object({devices:z.array(record).max(16).refine(v=>new Set(v.map(x=>x.id)).size===v.length)}).strict();
+const inventory=z.object({
+  maxDevices:z.number().int().min(1).max(64).default(16),
+  devices:z.array(record).max(64).refine(v=>new Set(v.map(x=>x.id)).size===v.length),
+}).strict().refine(v=>v.devices.length<=v.maxDevices);
+export let registryLimit=16;
 const oneTimePassword=z.string().regex(/^[a-f0-9]{64}$/);
 const credentialResult=z.object({device:record,password:oneTimePassword}).strict();
 const revokeResult=z.object({device:record}).strict();
@@ -71,6 +75,7 @@ export function refreshRegistry(){
       if(captured!==generation||mutating)return false; // a concurrent mutation invalidated this snapshot
       const next=new Map(parsed.devices.map(d=>[d.id,d]));
       const changed=!lastReady||next.size!==snapshot.size||[...next].some(([id,v])=>snapshot.get(id)?.enabled!==v.enabled);
+      registryLimit=parsed.maxDevices;
       snapshot=next;readAt=Date.now();lastReady=true;
       if(changed)emitRegistry();
       return true;

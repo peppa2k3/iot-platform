@@ -1,0 +1,52 @@
+# Optional overlay for a pre-initialized standalone DynSec volume. See docs/DEVICE-PROFILES.md.
+services:
+  mosquitto:
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - >-
+        umask 077; test -f /mosquitto/data/dynamic-security.json &&
+        test ! -L /mosquitto/data/dynamic-security.json &&
+        test -s /mosquitto/data/dynamic-security.json &&
+        test "$$(stat -c %u:%g:%a:%h /mosquitto/data/dynamic-security.json)" = 1883:1883:600:1 &&
+        exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto-dynsec.conf
+    command: []
+    networks:
+      default:
+        aliases: ["${MQTT_HOST:?}"]
+  provisioner:
+    build: ./provisioner
+    restart: unless-stopped
+    user: "10001:10001"
+    mem_limit: 64m
+    cpus: 0.05
+    pids_limit: 64
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      IOT_PROVISION_TOKEN: "${IOT_PROVISION_TOKEN:?}"
+      IOT_DYNSEC_PASSWORD: "${IOT_DYNSEC_PASSWORD:?}"
+      IOT_DYNSEC_HOST: "${MQTT_HOST:?}"
+      IOT_MAX_DEVICES: "${IOT_MAX_DEVICES:-16}"
+      IOT_DYNSEC_PORT: "8883"
+      IOT_DYNSEC_CA: /run/iot/ca.crt
+    volumes:
+      - ./mosquitto/certs/ca.crt:/run/iot/ca.crt:ro
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+  api:
+    environment:
+      DEVICE_IDS: ''
+      IOT_PROVISION_URL: http://provisioner:8091
+      IOT_PUBLIC_MQTT_HOST: "${MQTT_HOST:?}"
+      IOT_PUBLIC_MQTT_PORT: "${MQTT_PORT:-8883}"
+      IOT_PROVISION_TOKEN: "${IOT_PROVISION_TOKEN:?}"
+      IOT_CA_PATH: /run/iot/ca.crt
+    volumes:
+      - ./mosquitto/certs/ca.crt:/run/iot/ca.crt:ro
+    depends_on:
+      provisioner:
+        condition: service_healthy

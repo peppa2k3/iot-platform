@@ -101,3 +101,15 @@ li button{margin-left:8px;font-size:.8rem}
 .owner-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.owner-actions button{flex:1 1 auto}.owner-danger{border-color:var(--bad);color:var(--bad)}
 .owner-credential,.owner-confirm{border-color:var(--bad)}.owner-credential label{margin:10px 0}.owner-link{color:var(--line);font-weight:650}.owner-audit li{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between}.owner-page ol{padding-left:20px;font-size:.9rem;line-height:1.6}.owner-page code{overflow-wrap:anywhere}
 .owner-user{border:1px solid var(--border);border-radius:8px;padding:10px}.owner-user h3{overflow-wrap:anywhere}.owner-confirm.owner-user{border-color:var(--bad);margin:8px 0}.owner-page [tabindex="-1"]:focus{outline:2px solid var(--line);outline-offset:3px}
+
+.profile-fields{border:1px solid #bacfd7;border-radius:.7rem;min-width:0;padding:.8rem}
+.profile-fields label,.profile-fields small{display:block;margin:.5rem 0}
+.profile-fields select{width:100%;margin-top:.25rem}
+.profile-fields label input[type=checkbox]{width:auto;vertical-align:middle;margin-right:.55rem}
+.profile-info{padding:.65rem 0;overflow-wrap:anywhere}
+.profile-info small{display:block}
+.profile-info meter{width:100%}
+.service-controls{display:flex;flex-wrap:wrap;gap:.6rem;align-items:end;margin:.7rem 0}
+.service-controls label{display:flex;align-items:center;gap:.5rem}
+.service-controls input[type=range]{width:8rem}
+@media(min-width:1050px){.toolbar:has(#profile-filter){grid-template-columns:2fr 1fr 1fr 1fr auto}}

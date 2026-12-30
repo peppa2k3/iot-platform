@@ -107,3 +107,23 @@ it('revoked identities still occupy the fleet cap but may be explicitly re-enrol
  expect(screen.getByRole('button',{name:'Đăng ký',exact:true}).disabled).toBe(true);
  expect(within(screen.getByRole('region',{name:'board-0'})).getByRole('button',{name:'Cấp lại quyền'}).disabled).toBe(false);
 });
+
+it('registers an explicit profile, board and only the selected actions',async()=>{
+ const fetch=globalThis.fetch, fallback=fetch.getMockImplementation();
+ fetch.mockImplementation((url,opts)=>url==='/api/owner/onboarding'?response({
+   profiles:[{profile:'audio.v1',label:'Âm thanh',boards:['esp32-s3-n16r8'],
+     actions:['audio.testTone','audio.measure'],ownerActions:['audio.measure']}],
+ }):fallback(url,opts));
+ renderOwner();
+ const form=within(screen.getByRole('form',{name:'Đăng ký thiết bị'}));
+ await form.findByText(/Âm thanh/);
+ fireEvent.change(form.getByLabelText('Mã thiết bị'),{target:{value:'new-board'}});
+ fireEvent.change(form.getByLabelText(/Hồ sơ firmware/),{target:{value:'audio.v1'}});
+ fireEvent.change(form.getByLabelText(/Board dự kiến/),{target:{value:'esp32-s3-n16r8'}});
+ fireEvent.click(form.getByLabelText('Thử loa'));
+ fireEvent.click(form.getByRole('button',{name:'Đăng ký'}));
+ await screen.findByLabelText('Mật khẩu MQTT (chỉ hiển thị một lần)');
+ const input=JSON.parse(requests.find(r=>r.method==='POST').body);
+ expect(input.binding).toEqual({profile:'audio.v1',board:'esp32-s3-n16r8',actions:['audio.testTone']});
+ expect(input.actions).toBeUndefined();
+});

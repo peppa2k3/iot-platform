@@ -1,5 +1,7 @@
 # v1.4 — Quản lý nền tảng IoT từ giao diện chủ hệ thống
 
+Hướng dẫn cho server v1.5 và firmware v3 nằm trong [Hồ sơ thiết bị](DEVICE-PROFILES.md). Các giới hạn bên dưới áp dụng cho v1.4.
+
 Mục tiêu: đăng ký và duy trì ESP32 hàng ngày trong web, không phải SSH vào VPS
 để thêm từng mật khẩu. Đây là nhánh ứng viên, **không phải một lệnh triển khai**.
 Production v1.3 chỉ chuyển sang v1.4 sau kiểm thử, xác nhận và migration có sao lưu.

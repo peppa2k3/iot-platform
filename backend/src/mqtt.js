@@ -1,33 +1,54 @@
 import { randomUUID } from 'node:crypto';
+import { acceptsReport } from './profiles.js';
+import { isDeepStrictEqual } from 'node:util';
 import mqtt from 'mqtt';
 import { config, realDeviceIds } from './config.js';
 import { log, bus } from './core.js';
 import { Device, Telemetry } from './db.js';
-import { handleAck, interruptOldSession, startRetry } from './commands.js';
+import { invalidateDeviceCommands,handleAck, interruptOldSession, startRetry } from './commands.js';
 import { hasSample, parsePacket, allowReport } from './protocol.js';
 import { credentialRegistryEnabled, isEnrolledDevice } from './provisioner.js';
 
 async function handleStatus(id,data,epoch,at) {
   const v=data.protocolVersion??1;
   if(!data.online) {
-    // Only a live last-will matching the current connection may mark a device down.
-    const d=await Device.findOneAndUpdate({_id:id,presenceEpoch:epoch,...(v===2?{bootId:data.bootId}:{protocolVersion:{$ne:2}})},
-      {$set:{online:false}},{returnDocument:'after'}).lean();
+    const d=await Device.findOneAndUpdate({_id:id,presenceEpoch:epoch,protocolVersion:v,
+      ...(v>=2?{bootId:data.bootId}:{})},{$set:{online:false}},{returnDocument:'after'}).lean();
     if(d)bus.emit('device',d);
     return;
   }
   const before=await Device.findById(id).lean();
-  if(before?.protocolVersion===2 && v===1) return;
-  if(v===2 && before?.blockedBootId===data.bootId)return;
-  const changed=!before || !before.online || before.presenceEpoch!==epoch || before.bootId!==data.bootId;
+  if(before?.protocolVersion>v || (v>=2 && before?.blockedBootId===data.bootId))return;
+  if(v===3&&before?.retiredBootIds?.includes(data.bootId))return;
+  const newSession=before?.bootId!==data.bootId;
+  // A session describes one immutable firmware. Changing it requires a new bootId.
+  if(v===3&&!newSession&&!isDeepStrictEqual(before?.manifest,data.manifest)){
+    const invalid=await Device.findOneAndUpdate({_id:id,bootId:data.bootId,protocolVersion:3},
+      {$set:{online:false,manifest:null,telemetry:{},reportEpoch:null,lastReportAt:null}},
+      {returnDocument:'after'}).lean();
+    if(invalid){bus.emit('device',invalid);await invalidateDeviceCommands(id,'manifest_changed');}
+    return;
+  }
+  const changed=!before?.online || before.presenceEpoch!==epoch || newSession;
   const set={online:true,lastSeen:at,firstSeen:before?.firstSeen??before?.lastSeen??at,
     enrollmentSeenAt:before?.enrollmentSeenAt??at,presenceEpoch:epoch,protocolVersion:v,
-    ...(v===2?{bootId:data.bootId,sensorState:data.sensorState??'unknown'}:{})};
-  if(changed) Object.assign(set,{telemetry:{},lastReportAt:null,reportEpoch:null,lastTelemetryAt:null});
-  const d=await Device.findOneAndUpdate({_id:id,...(v===2?{blockedBootId:{$ne:data.bootId}}:{})},
-    {$set:set},{returnDocument:'after',upsert:!before}).lean();
+    ...(v>=2?{bootId:data.bootId}:{}),
+    ...(v===2?{sensorState:data.sensorState??'unknown'}:{}),
+    ...(v===3?{manifest:data.manifest}:{})};
+  if(v===3&&newSession&&before?.bootId){
+    set.retiredBootIds=[...(before.retiredBootIds??[]),before.bootId].slice(-8);
+  }
+  if(changed){
+    Object.assign(set,{telemetry:{},lastReportAt:null,reportEpoch:null,lastTelemetryAt:null});
+    if(v===3)set.sensorState='unknown';
+  }
+  // Do not revive a session after credential reset while a read is in flight.
+  const filter={_id:id,...(before?{bootId:before.bootId??null,enrolledAt:before.enrolledAt??null,
+    policyRevision:before.policyRevision??null}:{protocolVersion:null}),
+    ...(v>=2?{blockedBootId:{$ne:data.bootId}}:{})};
+  const d=await Device.findOneAndUpdate(filter,{$set:set},{returnDocument:'after',upsert:!before}).lean();
   if(!d)return;
-  if(v===2 && changed) await interruptOldSession(id,data.bootId);
+  if(v>=2 && changed) await interruptOldSession(id,data.bootId);
   bus.emit('device',d);
 }
 async function handleReport(id,data,epoch,at) {
@@ -35,12 +56,19 @@ async function handleReport(id,data,epoch,at) {
   let d;
   const set={telemetry,online:true,presenceEpoch:epoch,reportEpoch:epoch,lastReportAt:at,lastSeen:at,
     sensorState:sensorState??(sample?'ok':'unknown'),...(sample||data.tasks?{lastTelemetryAt:at}:{})};
-  if(protocolVersion===2) {
-    d=await Device.findOneAndUpdate({_id:id,bootId,online:true,presenceEpoch:epoch,protocolVersion:2},{$set:set},{returnDocument:'after'}).lean();
+  if(protocolVersion===3) {
+    const session={_id:id,bootId,online:true,presenceEpoch:epoch,protocolVersion:3};
+    const current=await Device.findOne(session).lean();
+    if(!current || !acceptsReport(current,data))return;
+    d=await Device.findOneAndUpdate({...session,policyRevision:current.policyRevision??null},
+      {$set:set},{returnDocument:'after'}).lean();
+  } else if(protocolVersion===2) {
+    d=await Device.findOneAndUpdate({_id:id,bootId,online:true,presenceEpoch:epoch,protocolVersion:2,
+      ...(Object.keys(telemetry).some(k=>k!=='rssi')?{binding:null}:{})},{$set:set},{returnDocument:'after'}).lean();
   } else {
     // Older devices remain visible, but can never downgrade or control an enrolled v2 device.
     const before=await Device.findById(id).select('protocolVersion').lean();
-    if(before?.protocolVersion===2 || credentialRegistryEnabled)return;
+    if(before?.protocolVersion>=2 || credentialRegistryEnabled)return;
     d=await Device.findByIdAndUpdate(id,{$set:{...set,protocolVersion:1}},{returnDocument:'after',upsert:true}).lean();
   }
   if(!d)return;
@@ -62,6 +90,12 @@ export function startMqtt() {
     reconnectPeriod:3000,connectTimeout:10000,queueQoSZero:false,resubscribe:false});
   client.presenceEpoch=null;
   let connection=null;
+  const writes=new Set();
+  function track(write) {
+    writes.add(write);
+    write.finally(()=>writes.delete(write));
+  }
+  client.drainPresence=()=>Promise.allSettled([...writes]);
   const lastByKind=new Map();
   client.on('connect',()=>{
     const epoch=connection=randomUUID();
@@ -77,7 +111,7 @@ export function startMqtt() {
   client.on('close',()=>{
     const previous=client.presenceEpoch;
     connection=null; client.presenceEpoch=null;
-    if(previous) markOffline({presenceEpoch:previous}).catch(e=>log.error({errorType:e.name},'presence reset'));
+    if(previous)track(markOffline({presenceEpoch:previous}).catch(e=>log.error({errorType:e.name},'presence reset')));
   });
   client.on('error',e=>log.warn({errorType:e.name},'mqtt unavailable'));
   // MQTT.js's receive hook supplies backpressure. Process in broker order, not
@@ -87,13 +121,11 @@ export function startMqtt() {
     const msg=epoch && parsePacket(packet.topic.toString(),packet.payload,packet.retain);
     if(!msg){done();return;}
     const {id,kind,data}=msg,at=new Date();
-    if(credentialRegistryEnabled && (!isEnrolledDevice(id) || (kind!=='ack' && data.protocolVersion!==2))){done();return;}
-    if(config.REAL_DEPLOYMENT){
-      if(!credentialRegistryEnabled && realDeviceIds.size&&!realDeviceIds.has(id)){done();return;}
-      if(!allowReport(lastByKind,id,kind,data,Date.now())){done();return;}
-    }
+    if(credentialRegistryEnabled && (!isEnrolledDevice(id) || (kind!=='ack' && ![2,3].includes(data.protocolVersion)))){done();return;}
+    if(config.REAL_DEPLOYMENT&&!credentialRegistryEnabled&&realDeviceIds.size&&!realDeviceIds.has(id)){done();return;}
+    if((config.REAL_DEPLOYMENT||data.protocolVersion===3)&&!allowReport(lastByKind,id,kind,data,Date.now())){done();return;}
     const op=kind==='ack'?handleAck(id,data,epoch):kind==='status'?handleStatus(id,data,epoch,at):handleReport(id,data,epoch,at);
-    op.catch(e=>log.error({errorType:e.name,kind},'MQTT storage failed')).finally(done);
+    track(op.catch(e=>log.error({errorType:e.name,kind},'MQTT storage failed')).finally(done));
   };
   let busy=false;
   const offline=setInterval(async()=>{

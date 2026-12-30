@@ -25,5 +25,5 @@ server.maxConnections = 96;
 server.keepAliveTimeout = 5000;
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => {
   server.close(); server.closeAllConnections();
-  await client.endAsync(); await mongoose.disconnect(); process.exit(0);
+  await client.endAsync(); await client.drainPresence(); await mongoose.disconnect(); process.exit(0);
 });

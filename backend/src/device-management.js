@@ -27,7 +27,7 @@ export async function resetDevicePresence(rawId) {
   await ensureEnrolledDevice(id);
   const d=await Device.findOneAndUpdate({_id:id},[
     {$set:{blockedBootId:{$ifNull:['$bootId','$blockedBootId']},enrolledAt:new Date(),enrollmentSeenAt:null,
-      online:false,commissioned:false,bootId:null,presenceEpoch:null,reportEpoch:null,lastReportAt:null,
+      online:false,commissioned:false,manifest:null,bootId:null,presenceEpoch:null,reportEpoch:null,lastReportAt:null,
       lastTelemetryAt:null,sensorState:'unknown',telemetry:{}}},
   ],{returnDocument:'after',updatePipeline:true}).lean();
   if(d)bus.emit('device',d);

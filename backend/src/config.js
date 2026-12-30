@@ -20,6 +20,8 @@ const env = z.object({
   DEVICE_IDS: z.string().default(''),
   IOT_PROVISION_URL: z.string().url().optional(),
   IOT_PROVISION_TOKEN: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  IOT_PUBLIC_MQTT_PORT:z.coerce.number().int().min(1).max(65535).default(8883),
+  IOT_PUBLIC_MQTT_HOST:z.string().regex(/^[a-zA-Z0-9.-]{1,253}$/).optional(),
   IOT_CA_PATH: z.string().max(255).optional(),
   PC_CONTROL_ENABLED: z.enum(['true','false']).default('false').transform(v=>v==='true'),
   COOKIE_SECURE: z.enum(['true','false']).default('true').transform(v => v === 'true'),

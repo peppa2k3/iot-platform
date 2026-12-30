@@ -2,10 +2,11 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { ROLES, authRoutes, authenticate, allow, userFromRequest, ownerOnly } from './auth.js';
+import { isOwner,permissions,ROLES, authRoutes, authenticate, allow, userFromRequest, ownerOnly } from './auth.js';
 import { Audit, recordAudit } from './audit.js';
 import { config, realDeviceIds } from './config.js';
 import { idSchema, publicDevice } from './protocol.js';
+import { isPrivateAction,catalog } from './profiles.js';
 import { Alert } from './alerts.js';
 import { ownerRoutes } from './owner.js';
 import { deviceLabelSchema } from './device-management.js';
@@ -38,7 +39,23 @@ export function createApp(mqttClient, {serveUi=false}={}) {
   const activeIds=()=>credentialRegistryEnabled?registryDevices().filter(d=>d.enabled).map(d=>d.id):config.REAL_DEPLOYMENT&&realDeviceIds.size?[...realDeviceIds]:null;
   const allowed=id=>credentialRegistryEnabled?isEnrolledDevice(id):!(config.REAL_DEPLOYMENT&&realDeviceIds.size&&!realDeviceIds.has(id));
   const queryActive=field=>{const ids=activeIds();return ids?{[field]:{$in:ids}}:{}};
-  const view = d => publicDevice(d, mqttClient.presenceEpoch, Date.now(), config.OFFLINE_AFTER_SEC * 1000);
+  const commandView=(c,user)=>{
+    const out=publicCommand(c);
+    if(!isOwner(user)&&isPrivateAction(out.action))delete out.result;
+    return out;
+  };
+  const view = (d,user) => {
+    const out=publicDevice(d,mqttClient.presenceEpoch,Date.now(),config.OFFLINE_AFTER_SEC*1000);
+    if(!isOwner(user) && out.deviceType==='audio' && out.telemetry){
+      const {peak,gaps,...health}=out.telemetry;
+      out.telemetry=health;
+    }
+    const can=permissions(user).includes('device:command');
+    out.actions=out.actions.filter(a=>can&&(!isPrivateAction(a)||isOwner(user)));
+    out.availableActions=out.availableActions.filter(a=>out.actions.includes(a));
+    if(!can || (out.protocolVersion===3&&!out.availableActions.length))out.controlReady=false;
+    return out;
+  };
   app.get(serveUi?['/api/health','/health']:['/api/health'], (_q, res) => {
     const s = { mongo: mongoose.connection.readyState === 1, mqtt: !!(mqttClient.connected && mqttClient.presenceEpoch) };
     if(credentialRegistryEnabled)s.credentials=registryReady();
@@ -46,8 +63,15 @@ export function createApp(mqttClient, {serveUi=false}={}) {
   });
   app.use('/api', authRoutes(), authenticate, allow('device:read'));
   app.use('/api/owner',ownerOnly,ownerRoutes(mqttClient));
-  app.get('/api/devices',wrap(async(_q,res)=>res.json((await Device.find(queryActive('_id')).sort('_id').limit(256).lean()).map(view))));
+  app.get('/api/profiles',(_req,res)=>res.json({protocolVersion:3,profiles:catalog}));
+  app.get('/api/devices',wrap(async(req,res)=>res.json((await Device.find(queryActive('_id')).sort('_id').limit(256).lean()).map(d=>view(d,req.user)))));
   app.use('/api/devices/:id',(req,res,next)=>{if(!allowed(req.params.id))return res.status(404).json({error:'device_not_found'});next();});
+  app.get('/api/devices/:id',wrap(async(req,res)=>{
+    const {id}=params.parse(req.params);
+    const device=await Device.findById(id).lean();
+    if(!device || !allowed(id))return res.status(404).json({error:'device_not_found'});
+    res.json(view(device,req.user));
+  }));
   app.get('/api/devices/:id/telemetry', wrap(async (req, res) => {
     const { id } = params.parse(req.params);
     const { limit, minutes } = query.parse(req.query);
@@ -56,12 +80,13 @@ export function createApp(mqttClient, {serveUi=false}={}) {
   }));
   app.get('/api/devices/:id/commands', wrap(async (req, res) => {
     const { id } = params.parse(req.params);
-    res.json((await Command.find({ deviceId: id }).sort({ createdAt: -1 }).limit(10).lean()).map(publicCommand));
+    res.json((await Command.find({ deviceId: id }).sort({ createdAt: -1 }).limit(10).lean()).map(c=>commandView(c,req.user)));
   }));
   app.post('/api/devices/:id/commands', allow('device:command'), express.json({ limit: '1kb' }), wrap(async (req, res) => {
     const { id } = params.parse(req.params);
     const user = req.user.username;
     const body = commandBody.parse(req.body);
+    if(body.action && isPrivateAction(body.action) && !isOwner(req.user))return res.status(403).json({error:'forbidden'});
     if ((body.target === 'wake' || PC_TASK.test(body.target)) && (config.REAL_DEPLOYMENT || !ROLES[req.user.role].includes('pc:control')))
       return res.status(403).json({ error: 'forbidden' });
     res.status(202).json(await sendCommand(mqttClient, id, body, user));
@@ -75,7 +100,7 @@ export function createApp(mqttClient, {serveUi=false}={}) {
     if (!d) return res.status(404).json({ error: 'device_not_found' });
     await recordAudit('device.update',req.user.username,id);
     bus.emit('device', d);
-    res.json(view(d));
+    res.json(view(d,req.user));
   }));
   app.get('/api/audit', allow('user:manage'), wrap(async (req, res) => {
     const {limit} = z.object({limit:z.coerce.number().int().min(1).max(100).default(50)}).strict().parse(req.query);
@@ -100,14 +125,14 @@ export function createApp(mqttClient, {serveUi=false}={}) {
       if (res.writableLength > 65536) return res.destroy(); // slow readers reconnect and reload their snapshot
       res.write(data);
     };
-    const send = d => allowed(d._id)&&write(`data: ${JSON.stringify(view(d))}\n\n`);
+    const send = d => allowed(d._id)&&write(`data: ${JSON.stringify(view(d,req.user))}\n\n`);
     // đóng stream khi token hết hạn hoặc bị thu hồi
     const ping = setInterval(async () => {
       try { if (await userFromRequest(req)) return write(': ping\n\n'); } catch {}
       res.end();
     }, 20000);
     bus.on('device', send);
-    const sendCmd = c => allowed(c.deviceId)&&write(`event: command\ndata: ${JSON.stringify(c)}\n\n`);
+    const sendCmd = c => allowed(c.deviceId)&&write(`event: command\ndata: ${JSON.stringify(commandView(c,req.user))}\n\n`);
     bus.on('command', sendCmd);
     const sendAlert = x => allowed(x.deviceId)&&write(`event: alert\ndata: ${JSON.stringify(x)}\n\n`);
     bus.on('alert', sendAlert);

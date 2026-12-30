@@ -1,19 +1,21 @@
 import express from 'express';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { X509Certificate } from 'node:crypto';
+import { randomUUID, X509Certificate } from 'node:crypto';
 import { z } from 'zod';
 import { config } from './config.js';
 import { Device } from './db.js';
+import { bindingSchema,catalog } from './profiles.js';
+import { bus } from './core.js';
 import { publicDevice } from './protocol.js';
 import { ensureEnrolledDevice, resetDevicePresence, updateDeviceMetadata } from './device-management.js';
 import { invalidateDeviceCommands } from './commands.js';
-import { credentialRegistryEnabled, managedId, registryReady, registryDevices, enrollmentFor, mutateCredential } from './provisioner.js';
+import { registryLimit,credentialRegistryEnabled, managedId, registryReady, registryDevices, enrollmentFor, mutateCredential } from './provisioner.js';
 import { recordAudit } from './audit.js';
 
 const wrap = fn => (req,res,next)=>fn(req,res,next).catch(next);
 const fail = (status,code)=>Object.assign(new Error(code),{status,code});
-const registration=z.object({deviceId:managedId,name:z.string().trim().max(60).optional(),location:z.string().max(60).optional(),group:z.string().max(60).optional()}).strict()
+const registration=z.object({deviceId:managedId,binding:bindingSchema.optional(),name:z.string().trim().max(60).optional(),location:z.string().max(60).optional(),group:z.string().max(60).optional()}).strict()
   .refine(x=>[x.name,x.location,x.group].every(v=>v===undefined||!/[\u0000-\u001f\u007f]/.test(v)));
 let windowAt=0,budget=0;
 function credentialBudget(req,res,next){
@@ -45,9 +47,9 @@ export function ownerRoutes(mqtt){
   const view=(d,enrollment=enrollmentFor(d._id))=>{
     const out={...publicDevice(d,mqtt.presenceEpoch,Date.now(),config.OFFLINE_AFTER_SEC*1000),deviceId:d._id,enrollment};
     if(credentialRegistryEnabled&&enrollment!=='active'){
-      out.online=false;out.controlReady=false;out.sensorReady=false;
+      out.online=false;out.controlReady=false;out.sensorReady=false;out.reportReady=false;out.availableActions=[];
     }
-    out.capabilities=Object.keys(out.telemetry??{}).filter(k=>['led','buzzer','relay','fan'].includes(k)&&typeof out.telemetry[k]==='boolean');
+
     return out;
   };
   r.get('/devices',wrap(async(_q,res)=>{
@@ -66,15 +68,38 @@ export function ownerRoutes(mqtt){
   r.get('/onboarding',wrap(async(_q,res)=>{
     let caFingerprint=null;
     try{caFingerprint=(await certificate()).fingerprint;}catch{}
-    res.json({host:config.REAL_DEPLOYMENT?'iot.techreview.io.vn':null,port:8883,maxDevices:16,
-      caFingerprint,caDownloadUrl:caFingerprint?'/api/owner/ca':null,firmwareTarget:'esp32dev',managementAvailable:registryReady()});
+    res.json({host:config.REAL_DEPLOYMENT?'iot.techreview.io.vn':config.IOT_PUBLIC_MQTT_HOST??null,
+      port:config.REAL_DEPLOYMENT?8883:config.IOT_PUBLIC_MQTT_PORT,maxDevices:registryLimit,
+      caFingerprint,caDownloadUrl:caFingerprint?'/api/owner/ca':null,profiles:catalog,protocolVersion:3,managementAvailable:registryReady()});
   }));
   r.get('/ca',wrap(async(_q,res)=>{
     const ca=await certificate();
     res.set({'Content-Type':'application/x-pem-file','Content-Disposition':'attachment; filename="iot-ca.crt"',
       'Cache-Control':'no-store'}).send(ca.bytes);
   }));
-  const mutate=async(req,res,op,id,metadata={})=>{
+  // Binding is owner policy, never writable via ordinary metadata or MQTT.
+  async function bind(id,binding,actor) {
+    const d=await Device.findOneAndUpdate({_id:id},{$set:{
+      ...(binding.profile==='environment.v1'?{}:{tempMax:null,humMax:null}),
+      binding,policyRevision:randomUUID(),telemetry:{},reportEpoch:null,lastReportAt:null,
+      lastTelemetryAt:null,sensorState:'unknown',commissioned:false,
+    }},{returnDocument:'after'}).lean();
+    if(!d)throw fail(404,'device_not_found');
+    await invalidateDeviceCommands(id,'policy_changed');
+    await recordAudit('device.profile',actor,id,{target:binding.profile});
+    bus.emit('device',d);
+    return d;
+  }
+  r.patch('/devices/:id/profile',credentialBudget,wrap(async(req,res)=>{
+    const id=managedId.parse(req.params.id), binding=bindingSchema.parse(req.body);
+    if(credentialRegistryEnabled){
+      if(!registryReady())throw fail(503,'credential_registry_unavailable');
+      if(enrollmentFor(id)!=='active')throw fail(404,'device_not_found');
+      await ensureEnrolledDevice(id);
+    } else if(config.REAL_DEPLOYMENT&&!config.DEVICE_IDS.split(',').includes(id))throw fail(404,'device_not_found');
+    res.json({device:view(await bind(id,binding,req.user.username))});
+  }));
+  const mutate=async(req,res,op,id,metadata={},binding)=>{
     let updated;
     const reset=async()=>{
       updated=await resetDevicePresence(id);
@@ -88,6 +113,7 @@ export function ownerRoutes(mqtt){
         before:async()=>{if(op!=='add')await reset();},
         after:async()=>{
           if(op==='add')await reset();
+          if(binding)updated=await bind(id,binding,req.user.username);
           if(Object.keys(metadata).length)updated=await updateDeviceMetadata(id,metadata,req.user.username);
           await recordAudit('device.credential.'+op,req.user.username,id);
         }
@@ -102,9 +128,9 @@ export function ownerRoutes(mqtt){
       ...(op==='revoke'?{}:{credentials:{username:id,password:result.password}})});
   };
   r.post('/devices',credentialBudget,wrap(async(req,res)=>{
-    const {deviceId,name,location,group}=registration.parse(req.body);
+    const {deviceId,name,location,group,binding}=registration.parse(req.body);
     const metadata={...(name?{name}:{}),...(location!==undefined?{location}:{}),...(group!==undefined?{group}:{})};
-    await mutate(req,res,'add',deviceId,metadata);
+    await mutate(req,res,'add',deviceId,metadata,binding);
   }));
   r.patch('/devices/:id',wrap(async(req,res)=>{
     const id=managedId.parse(req.params.id);

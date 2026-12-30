@@ -39,12 +39,13 @@ export function Alerts({ version, canAck, names }) {
 }
 
 export function Settings({ d }) {
+  const env=!d.deviceType||d.deviceType==='environment';
   const [msg, setMsg] = useState('');
   const save = e => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     const num = v => v === '' ? null : Number(v);
-    call(`/api/devices/${d._id}`, 'PATCH', { name: f.name, room: f.room, tempMax: num(f.tempMax), humMax: num(f.humMax) })
+    call(`/api/devices/${d._id}`, 'PATCH', { name: f.name, room: f.room, ...(env?{tempMax:num(f.tempMax),humMax:num(f.humMax)}:{}) })
       .then(() => setMsg('Đã lưu')).catch(() => setMsg('Không lưu được, kiểm tra giá trị'));
   };
   return (
@@ -53,8 +54,8 @@ export function Settings({ d }) {
       <form key={JSON.stringify([d.name,d.location,d.room,d.tempMax,d.humMax])} onSubmit={save}>
         <input name="name" placeholder="Tên hiển thị" maxLength="60" defaultValue={d.name} />
         <input name="room" placeholder="Khu vực" maxLength="60" defaultValue={d.location??d.room} />
-        <input name="tempMax" type="number" min="-40" max="125" step="0.1" placeholder="Cảnh báo khi trên °C" defaultValue={d.tempMax ?? ''} />
-        <input name="humMax" type="number" min="1" max="100" step="1" placeholder="Cảnh báo khi trên % ẩm" defaultValue={d.humMax ?? ''} />
+        {env&&<><input name="tempMax" type="number" min="-40" max="125" step="0.1" placeholder="Cảnh báo khi trên °C" defaultValue={d.tempMax ?? ''} />
+        <input name="humMax" type="number" min="1" max="100" step="1" placeholder="Cảnh báo khi trên % ẩm" defaultValue={d.humMax ?? ''} /></>}
         <button>Lưu</button>
       </form>
       <small role="status">{msg}</small>

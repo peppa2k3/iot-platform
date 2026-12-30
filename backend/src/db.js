@@ -4,6 +4,7 @@ import { log } from './core.js';
 
 const device = new mongoose.Schema({
   _id: String, online: {type:Boolean, default:false}, lastSeen: Date, telemetry: Object,
+  retiredBootIds:{type:[String],default:undefined}, binding:Object, manifest:Object, policyRevision:String,
   protocolVersion: Number, bootId: String, presenceEpoch: String, reportEpoch: String,
   lastReportAt: Date, lastTelemetryAt: Date, sensorState: String,
   name: String, room: String, location: String, group: String, commissioned: {type:Boolean,default:false},

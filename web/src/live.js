@@ -19,11 +19,12 @@ export function mergeHistory(base = [], incoming = [], limit = HISTORY_LIMIT, si
 // A slow GET or POST response must not overwrite a newer SSE terminal ack.
 export function mergeCommands(base = [], incoming = []) {
   const commands = new Map();
+  const phases=['sent','accepted','running'];
   for (const row of [...base, ...incoming]) {
     if (!row || typeof row._id !== 'string') continue;
     const current = commands.get(row._id);
     if (current && ((current.status !== 'pending' && row.status === 'pending') ||
-        (current.status === 'pending' && row.status === 'pending' && current.attempts > row.attempts))) continue;
+        (current.status === 'pending' && row.status === 'pending' && (current.attempts > row.attempts || phases.indexOf(current.phase)>phases.indexOf(row.phase))))) continue;
     commands.set(row._id, row);
   }
   return [...commands.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) ||

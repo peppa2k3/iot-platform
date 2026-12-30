@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { call } from './auth.jsx';
+import { ProfileFields,ProfileInfo,readProfile } from './profiles.jsx';
 import { normalize } from './live.js';
 const base='/api/owner/devices';
 export const canManageOwner = me => !me.demo && me.role==='admin' && me.permissions?.includes('user:manage');
@@ -34,17 +35,28 @@ function Onboarding({data}) {
   if(!data)return null;
   return <section aria-label="Hướng dẫn kết nối">
     <h2>Hướng dẫn kết nối lần đầu</h2>
-    <dl className="owner-meta"><div><dt>Máy chủ MQTT TLS</dt><dd>{data.host||'Chưa cấu hình'}</dd></div><div><dt>Cổng</dt><dd>{data.port??'–'}</dd></div><div><dt>Board</dt><dd>{data.firmwareTarget??'ESP32'}</dd></div><div><dt>Giới hạn thiết bị</dt><dd>{data.maxDevices??'–'}</dd></div></dl>
+    <dl className="owner-meta"><div><dt>Máy chủ MQTT TLS</dt><dd>{data.host||'Chưa cấu hình'}</dd></div><div><dt>Cổng</dt><dd>{data.port??'–'}</dd></div><div><dt>Giao thức</dt><dd>{data.protocolVersion===3?'v3 và v2':'v2'}</dd></div><div><dt>Giới hạn thiết bị</dt><dd>{data.maxDevices??'–'}</dd></div></dl>
     {data.caFingerprint&&<><p>SHA-256 CA: <code>{data.caFingerprint}</code></p><a className="owner-link" href="/api/owner/ca" download="iot-ca.crt">Tải chứng chỉ CA công khai</a></>}
     <ol><li>Đăng ký mã thiết bị, lưu thông tin MQTT mới vào nơi bảo mật.</li><li>Đối chiếu SHA-256 CA với nguồn tin cậy, dùng CA công khai và tên máy chủ TLS chính xác để cấu hình firmware. Không bỏ qua kiểm tra chứng chỉ.</li><li>Chọn đúng loại board và nạp firmware theo hướng dẫn trong repository, với đầu ra vật lý được tách khỏi tải.</li><li>Chờ thiết bị gửi tín hiệu kết nối. Thiết bị mới chỉ giám sát cho đến khi được xác minh an toàn.</li></ol>
   </section>;
 }
-function DeviceCard({d,busy,available,onRun,onConfirm}) {
+function DeviceCard({d,profiles,busy,available,onRun,onConfirm}) {
   const id=d.deviceId;
   const capabilities=Array.isArray(d.capabilities)?d.capabilities.filter(x=>typeof x==='string'):[];
   return <section aria-label={id} className="owner-device">
     <header><div><h3>{d.name||id}</h3><small>{id}</small></div><span className={`status-pill ${d.enrollment==='active'?'good':d.enrollment==='revoked'?'bad':'muted'}`}>{states[d.enrollment]??'Chưa xác định'}</span></header>
     <dl className="owner-meta"><div><dt>Kết nối</dt><dd>{!available?'Chưa xác minh':d.enrollment==='revoked'?'Đã thu hồi kết nối':d.lifecycle==='pending'?'Chờ kết nối lần đầu':d.online===true?'Trực tuyến':d.online===false?'Mất kết nối':'Chưa xác minh'}</dd></div><div><dt>Tín hiệu cuối</dt><dd>{time(d.lastSeen)}</dd></div><div><dt>Chế độ</dt><dd>{d.commissioned?'Đã hoàn tất cài đặt':'Chưa hoàn tất cài đặt'}</dd></div><div><dt>Khả năng báo cáo</dt><dd>{capabilities.join(', ')||'Chưa xác minh'}</dd></div></dl>
+    <ProfileInfo d={d}/>
+    {profiles?.length>0&&d.enrollment==='active'&&<details><summary>Hồ sơ và quyền điều khiển</summary>
+      <form key={JSON.stringify(d.binding)} onSubmit={e=>{
+        e.preventDefault();
+        const binding=readProfile(e.currentTarget);
+        if(binding&&window.confirm('Áp dụng hồ sơ cho '+id+'? Các lệnh đang chờ sẽ bị ngắt.'))onRun(endpoint(id,'/profile'),'PATCH',binding);
+      }}>
+        <ProfileFields profiles={profiles} binding={d.binding} disabled={busy||!available} existing/>
+        <button disabled={busy||!available}>Áp dụng hồ sơ</button>
+      </form>
+    </details>}
     <form key={JSON.stringify([d.name,d.location,d.group])} aria-label={'Sửa '+id} onSubmit={e=>{e.preventDefault();const fields=Object.fromEntries(new FormData(e.currentTarget));if(!fields.name?.trim())delete fields.name;onRun(endpoint(id),'PATCH',fields);}}>
       <Fields item={d} disabled={busy||!available}/><button disabled={busy||!available}>Lưu thông tin</button>
     </form>
@@ -121,10 +133,13 @@ function ManagementContent({me,onLogout}){
       </button></div>
     </section>}
     <section>
-      <h2>Đăng ký thiết bị</h2><p>Thiết bị mới được cấp định danh MQTT riêng, mặc định chỉ giám sát.</p>
+      <h2>Đăng ký thiết bị</h2><p>Thiết bị có mật khẩu MQTT riêng. Với v3, chọn đúng board và từng lệnh cho phép. Chế độ v2 giữ quyền điều khiển cũ.</p>
       {available&&<p role="status">Đã dùng {registeredCount}/{maxDevices} định danh (gồm đã thu hồi). {full?'Hãy sử dụng một định danh đã thu hồi nếu cần cấp lại.':''}</p>}
-      <form aria-label="Đăng ký thiết bị" onSubmit={async e=>{e.preventDefault();const f=e.currentTarget;if(await run(base,'POST',Object.fromEntries(new FormData(f))))f.reset();}}>
+      <form aria-label="Đăng ký thiết bị" onSubmit={async e=>{e.preventDefault();const f=e.currentTarget;
+        const {profile,board,actions,...fields}=Object.fromEntries(new FormData(f));
+        if(await run(base,'POST',{...fields,binding:readProfile(f)}))f.reset();}}>
         <label>Mã thiết bị<input name="deviceId" required minLength={3} maxLength={32} pattern="[a-z0-9][a-z0-9\-]{1,30}[a-z0-9]" placeholder="esp32-phong-1" disabled={unavailable||full}/></label>
+        <ProfileFields key={reload} profiles={onboarding?.profiles} disabled={unavailable||full}/>
         <Fields disabled={unavailable||full}/><button disabled={unavailable||full}>Đăng ký</button>
       </form>
     </section>
@@ -132,7 +147,7 @@ function ManagementContent({me,onLogout}){
     <section><div className="section-heading"><h2>Danh sách đăng ký</h2><span>{shown.length}/{all.length} thiết bị</span></div>
       <label>Tìm thiết bị<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Mã, tên, khu vực hoặc nhóm"/></label>
     </section>
-    <div className="owner-grid">{shown.map(d=><DeviceCard key={d.deviceId} d={d} busy={unavailable} available={available} onRun={run} onConfirm={setConfirmation}/>)}</div>
+    <div className="owner-grid">{shown.map(d=><DeviceCard profiles={onboarding?.profiles} key={d.deviceId} d={d} busy={unavailable} available={available} onRun={run} onConfirm={setConfirmation}/>)}</div>
     {inventory&&shown.length===0&&<p>Không có thiết bị phù hợp.</p>}
     <OwnerUsers me={me} onLogout={onLogout} onChange={()=>setReload(v=>v+1)}/>
     <section><h2>Nhật ký quản trị gần đây</h2>{audit===null?<p>Chưa tải được nhật ký.</p>:audit.length===0?<p>Chưa có nội dung.</p>:<ul className="owner-audit">{audit.map((a,i)=><li key={a._id??i}><small>{time(a.at)}</small><strong>{a.action}</strong><span>{a.actor} · {a.subject}</span></li>)}</ul>}</section>
