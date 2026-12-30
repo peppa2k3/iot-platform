@@ -1,10 +1,10 @@
-# IoT Platform v1.5 · kết nối thiết bị và dịch vụ
+# IoT Platform v1.6 · kết nối thiết bị và dịch vụ
 
 ## Dùng với thiết bị đang có
 
 Giữ ID, mật khẩu MQTT, CA và firmware v2 cũ. Thiết bị không gán hồ sơ tiếp tục hoạt động theo v2. S3 Audio v0.3.0 chỉ gửi RSSI nên dashboard hiển thị chưa phân loại. Để nhận diện thủ công trên bản server mới, vào **Quản lý thiết bị → Hồ sơ và quyền điều khiển**, chọn Âm thanh và `esp32-s3-n16r8`. Để trống lệnh. Web sẽ báo cần nâng cấp v3. Thử phần cứng qua `Monitor.cmd` với `m`, `t`, `r`.
 
-**Chỉ gán hồ sơ v3 khi chấp nhận khóa điều khiển v2 của ID đó.** Nếu vẫn dùng DHT, relay hoặc PC v2, giữ thiết lập cũ. [Firmware ESP32 v0.4.0](../firmware-esp32/README.md) phát v3. Đối chiếu bảng build trong hướng dẫn nạp vì server hỗ trợ nhiều board hơn firmware giai đoạn 1. Phiên bản này chưa truyền media, phát file, xem ảnh, OTA hoặc nạp từ trình duyệt.
+**Chỉ gán hồ sơ v3 khi chấp nhận khóa điều khiển v2 của ID đó.** Nếu vẫn dùng DHT, relay hoặc PC v2, giữ thiết lập cũ. [Firmware ESP32](../firmware-esp32/README.md) phát v3. Đối chiếu bảng build trong hướng dẫn nạp vì server hỗ trợ nhiều board hơn firmware giai đoạn 1. S3 Audio v0.5.0 bổ sung chuyển đoạn âm thanh và tệp qua HTTPS. Cập nhật server và web trước firmware.
 
 ## Đăng ký v3
 
@@ -22,7 +22,7 @@ Giữ ID, mật khẩu MQTT, CA và firmware v2 cũ. Thiết bị không gán h�
 |---|---|---|---|
 | environment.v1 | esp8266, esp8285, esp32, esp32-c3, esp32-s2, esp32-s3, esp32-s3-n16r8 | environment.read | sensorState, cặp temperature và humidity khi ok, các đầu ra tùy chọn |
 | relay.v1 | Như môi trường | Ít nhất một đầu ra | Một hoặc nhiều boolean relay, led, fan, buzzer |
-| audio.v1 | esp32, esp32-s3, esp32-s3-n16r8 | audio.health | micReady, speakerReady, busy. Có thể thêm volume, peak, gaps |
+| audio.v1 | esp32, esp32-s3, esp32-s3-n16r8 | audio.health | micReady, speakerReady, busy. Có thể thêm volume, peak, gaps, fileBytes |
 | camera.v1 | esp32-cam, esp32-s3, esp32-s3-n16r8 | camera.health | cameraReady, busy. Có thể thêm quality, frames |
 
 Hồ sơ môi trường có thể vừa đo vừa điều khiển nhiều đầu ra. Với mọi hồ sơ, `rssi` là số nguyên tùy chọn từ -150 đến 0. Chỉ mẫu môi trường hợp lệ tạo lịch sử, biểu đồ và cảnh báo ngưỡng. Các dịch vụ khác lưu trạng thái gần nhất và lịch sử lệnh.
@@ -59,7 +59,7 @@ Web đọc `GET /api/devices/audio-01` rồi gửi `POST /api/devices/audio-01/c
 {"bootId":"c9dbd6e5-05fe-42d9-827d-c39cf3b51806","requestId":"58264571-9b0d-4e46-a602-cedff1d4ca21","action":"audio.measure","params":{"durationMs":3000}}
 ```
 
-API trả HTTP 202 khi tạo lệnh. MQTT `iot/audio-01/cmd` mang `protocolVersion:3`, `id` do server cấp, `bootId`, `action`, `params`, `issuedAt` và `expiresAt` dạng ISO UTC. Hạn 15 giây. Firmware phải kiểm tra thời gian đồng bộ, phiên, tham số và chống lặp theo ID trước khi thực thi. Không tự chạy lại khi nhận bản sao QoS 1. Không để tác vụ I2S chặn vòng mạng.
+API trả HTTP 202 khi tạo lệnh. MQTT `iot/audio-01/cmd` mang `protocolVersion:3`, `id` do server cấp, `bootId`, `action`, `params`, `issuedAt` và `expiresAt` dạng ISO UTC. Hạn 15 giây cho lệnh cũ, 60 giây cho bốn lệnh truyền dữ liệu. Firmware phải kiểm tra thời gian đồng bộ, phiên, tham số và chống lặp theo ID trước khi thực thi. Không tự chạy lại khi nhận bản sao QoS 1. Không để tác vụ I2S chặn vòng mạng.
 
 Thiết bị báo tiến độ trên `iot/audio-01/ack` với id của lệnh. `accepted` và `running` không có result. `failed` có mã error ngắn dạng snake_case. Chỉ `completed` có result.
 
@@ -74,9 +74,22 @@ Thiết bị báo tiến độ trên `iot/audio-01/ack` với id của lệnh. `
 | audio.volume | volume 0–100 | volume đã áp dụng |
 | audio.measure | durationMs 500–8000 | peak 0–32768, gaps 0–1000 |
 | audio.loopback | durationMs 500–3000 | peak, played |
+| audio.play | mediaId UUID của WAV | played true |
+| audio.capture | {} | bytes 160044 |
+| file.receive | mediaId UUID | bytes 1–320044 |
+| file.send | {} | bytes 1–320044 |
 | camera.configure | quality 10–63 | quality đã áp dụng |
 
-Các lệnh âm thanh chia sẻ một khóa I2S. Owner mới được yêu cầu đo mic, thu phát tại chỗ và cấu hình camera. Operator có thể dùng các lệnh còn lại nếu được cấp. Viewer chỉ đọc. Web không phát lại lệnh v3 tự động. Một lệnh hết hạn không chứng minh thiết bị chưa chạy. Kiểm tra `GET /api/devices/{id}/commands` và trạng thái thiết bị.
+Các lệnh âm thanh chia sẻ một khóa I2S. Chỉ Owner được yêu cầu đo mic, thu phát tại chỗ, cấu hình camera và dùng cả bốn lệnh truyền dữ liệu. Operator có thể dùng các lệnh còn lại nếu được cấp. Viewer chỉ đọc. Web không phát lại lệnh v3 tự động. Một lệnh hết hạn không chứng minh thiết bị chưa chạy. Kiểm tra `GET /api/devices/{id}/commands` và trạng thái thiết bị.
+
+## Kho tạm và chuyển dữ liệu v1.6
+
+Xem [hướng dẫn sử dụng S3](../firmware-esp32/README.md). Dùng một tiến trình API cho MQTT, kho RAM và web. Không triển khai nhiều replica với kho tạm này. Proxy cần cho phép body ít nhất 320.044 byte, giữ Authorization, Content-Length và không nén hoặc cache đường dẫn truyền. Không ghi log header hoặc payload MQTT. Không cần thêm topic hoặc cấp quyền MQTT khác.
+
+- Owner dùng GET /api/media để xem danh sách, POST /api/media?kind=wav hoặc kind=file để tải lên kèm name tùy chọn. Body là application/octet-stream có Content-Length, tối đa 320.044 byte. WAV có header PCM chuẩn 44 byte, 16 kHz mono signed 16-bit little endian. GET và DELETE /api/media/{id} tải về hoặc xóa. Tệp được phục vụ dưới dạng tải xuống. Web chỉ cho nghe WAV đã kiểm tra.
+- Owner gửi lệnh như trên. Server thay params bằng một ticket UUID ngẫu nhiên dùng một lần khi publish lệnh MQTT. Không lưu ticket trong MongoDB, API lịch sử hoặc SSE. Thiết bị không nhận URL. Nó gọi trực tiếp HTTPS /api/media/transfer với Authorization Bearer, dùng GET cho audio.play và file.receive, PUT cho audio.capture và file.send. PUT dùng cùng loại body và bắt buộc Content-Length. Thành công lần lượt trả 200 và 201.
+- Server đối chiếu lệnh đang chờ, phiên MQTT, bootId, revision và quyền, kiểm tra lại sau khi nhận PUT. Trạng thái thành công cần cả lượt truyền HTTPS và ACK phù hợp. Tối đa bốn lượt truyền đồng thời. Dữ liệu có thể đã đến kho khi ACK bị mất. Không tự gửi lại lệnh. Tải xuống hoặc chuyển tiếp bằng lệnh mới.
+- Âm thanh được truyền theo đoạn có xác nhận tại chỗ khi gửi từ mic S3. Thu âm trên web dừng sau tối đa 10 giây. Không có chế độ nghe liên tục. Tệp trong kho mất sau 15 phút hoặc khi tiến trình khởi động lại. Metadata lệnh được giữ theo chính sách lịch sử hiện có.
 
 ## Xử lý khi chưa điều khiển được
 

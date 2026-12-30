@@ -1,6 +1,7 @@
 #include "Worker.h"
 #ifdef APP_AUDIO
-#include "Audio.h"
+#include "Media.h"
+SET_LOOP_TASK_STACK_SIZE(16384)
 #elif defined(APP_ENVIRONMENT)
 #include <DHT.h>
 #elif defined(APP_CAMERA)
@@ -46,7 +47,10 @@ void initialize() {
   publishSnapshot();
 }
 void tick() {
-#ifdef APP_ENVIRONMENT
+#ifdef APP_AUDIO
+  if (media::expireFile(snapshot))
+    publishSnapshot();
+#elif defined(APP_ENVIRONMENT)
   if (millis() - lastSample < 2500)
     return;
   lastSample = millis();
@@ -75,6 +79,10 @@ void tick() {
 void execute(Job &j) {
   if (!live(j))
     j.result.error = "interrupted";
+#ifdef APP_AUDIO
+  else if (mediaOp(j.cmd.op->kind))
+    media::run(j, snapshot);
+#endif
   else if (!snapshot.ready)
     j.result.error = "not_ready";
   else {

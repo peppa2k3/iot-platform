@@ -21,7 +21,7 @@ extern std::atomic<uint32_t> generation;
 extern std::atomic<bool> connected;
 extern std::atomic<bool> occupied;
 inline bool live(const Job &j) {
-  return !j.epoch || (connected && generation == j.epoch &&
-                      !iot::windowError(j.cmd.issued, j.cmd.expires, now()));
+  return !j.epoch ||
+         (connected && generation == j.epoch && !wire::expired(j.cmd, now()));
 }
 } // namespace worker

@@ -48,7 +48,8 @@ def build(target, dest):
                json.loads((p / "package.json").read_text())["version"].startswith("3.20017."))
     hashes = {}
     dest.mkdir(exist_ok=True, parents=True)
-    archive = dest / f"{target}-v0.4.0-USB2.zip"
+    version = "0.5.0" if target == "s3-n16r8-audio" else "0.4.0"
+    archive = dest / f"{target}-v{version}-USB2.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         include_uploader(z)
         for name in ("setup_device.py", "flash_tools.py"):

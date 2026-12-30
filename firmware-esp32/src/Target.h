@@ -7,7 +7,11 @@
 #error Select one application
 #endif
 namespace target {
+#ifdef APP_AUDIO
+constexpr char Version[] = "0.5.0";
+#else
 constexpr char Version[] = "0.4.0";
+#endif
 
 #if defined(APP_CAMERA) && defined(CONFIG_IDF_TARGET_ESP32)
 constexpr char Board[] = "esp32-cam";
@@ -32,7 +36,22 @@ constexpr int SensorPin = 15, RelayPin = 16;
 #error Unsupported board
 #endif
 
-enum Action { None, SetRelay, Tone, Measure, Loopback, Volume, Quality };
+enum Action {
+  None,
+  SetRelay,
+  Tone,
+  Measure,
+  Loopback,
+  Volume,
+  Quality,
+  Play,
+  Capture,
+  ReceiveFile,
+  SendFile
+};
+inline bool mediaOp(Action a) {
+  return a == Play || a == Capture || a == ReceiveFile || a == SendFile;
+}
 struct Operation {
   Action kind;
   const char *name;
@@ -46,6 +65,10 @@ struct Operation {
 constexpr char Profile[] = "audio.v1", Required[] = "audio.health",
                Storage[] = "s3audio";
 constexpr Operation Actions[] = {
+    {Play, "audio.play", "ticket", 0, 0},
+    {Capture, "audio.capture", "ticket", 0, 0},
+    {ReceiveFile, "file.receive", "ticket", 0, 0},
+    {SendFile, "file.send", "ticket", 0, 0},
     {Tone, "audio.testTone", nullptr, 0, 0},
     {Measure, "audio.measure", "durationMs", 500, 8000},
     {Loopback, "audio.loopback", "durationMs", 500, 3000},

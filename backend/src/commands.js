@@ -1,3 +1,4 @@
+import {isMedia,lookup,issueTicket,transferred,endTransfer,MEDIA_TTL} from './media.js';
 import { resourceFor,completion } from './profiles.js';
 import { randomUUID } from 'node:crypto';
 import mongoose from 'mongoose';
@@ -15,7 +16,7 @@ const schema=new mongoose.Schema({
   protocolVersion:Number, action:String, params:Object, result:Object, phase:String, requestId:String, policyRevision:String,
   status:{type:String,default:'pending'},attempts:{type:Number,default:0},error:String,
   createdAt:{type:Date,default:Date.now},sentAt:Date,doneAt:Date,expiresAt:Date,
-},{versionKey:false});
+}, {versionKey:false, minimize:false}); // Preserve params: {} for v3 commands without arguments.
 schema.index({deviceId:1,createdAt:-1});
 schema.index({deviceId:1,target:1},{unique:true,partialFilterExpression:{status:'pending'}});
 schema.index({deviceId:1,requestId:1},{unique:true,partialFilterExpression:{requestId:{$type:'string'}}});
@@ -26,7 +27,7 @@ export const httpError=(status,code)=>Object.assign(new Error(code),{status,code
 export function publicCommand(c) { const {brokerEpoch,policyRevision, ...out}=c; return out; }
 export function envelope(c) {
   if(c.protocolVersion===3)return {
-    protocolVersion:3,id:c._id,bootId:c.bootId,action:c.action,params:c.params,
+    protocolVersion:3,id:c._id,bootId:c.bootId,action:c.action,params:c.params ?? {},
     issuedAt:new Date(c.createdAt).toISOString(),expiresAt:new Date(c.expiresAt).toISOString(),
   };
   return {protocolVersion:2, id:c._id, bootId:c.bootId, target:c.target, state:c.state,
@@ -34,7 +35,9 @@ export function envelope(c) {
 }
 function publish(client,c) {
   if ((credentialRegistryEnabled&&!isEnrolledDevice(c.deviceId)) || !client.connected || client.presenceEpoch!==c.brokerEpoch || Date.now()>=+new Date(c.expiresAt)) return;
-  client.publish(`iot/${c.deviceId}/cmd`,JSON.stringify(envelope(c)),{qos:1,retain:false},err=>{
+  const payload=envelope(c);
+  if(isMedia(c.action))payload.params=issueTicket(c);
+  client.publish(`iot/${c.deviceId}/cmd`,JSON.stringify(payload),{qos:1,retain:false},err=>{
     if (err) log.warn({id:c._id,errorType:err.name},'command publish not confirmed');
   });
 }
@@ -45,6 +48,7 @@ async function terminal(filter,status,error,result) {
   const c=await Command.findOneAndUpdate({...filter,status:'pending'},{$set:update,$unset:{phase:1}},
     {returnDocument:'after'}).lean();
   if(c){
+    if(isMedia(c.action))endTransfer(c._id);
     await recordAudit('command.'+status,c.user,c.deviceId,{commandId:c._id,target:c.action??c.target});
     signal(c);
   }
@@ -62,13 +66,14 @@ export async function sendCommand(client,deviceId,body,user) {
   if(v3 && device.bootId!==body.bootId)throw httpError(409,'session_changed');
   const now=Date.now(), reason=canActuate(device,body.action??body.target,epoch,now,config.OFFLINE_AFTER_SEC*1000);
   if(reason) throw httpError(409,reason);
+  if(isMedia(body.action)&&body.params.mediaId)lookup(user,body.params.mediaId,body.action);
   const createdAt=new Date(now);
   // One pending resource lock for the I2S bus, even across different actions.
   const request=v3?{...body,protocolVersion:3,target:resourceFor(body.action),
     policyRevision:device.policyRevision,phase:'sent'}:body;
   let c;
   try { c=(await Command.create({_id:randomUUID(),deviceId,user,...request,bootId:device.bootId,brokerEpoch:epoch,
-    createdAt,sentAt:createdAt,expiresAt:new Date(now+COMMAND_TTL_MS),attempts:1})).toObject(); }
+    createdAt,sentAt:createdAt,expiresAt:new Date(now+(isMedia(body.action)?MEDIA_TTL:COMMAND_TTL_MS)),attempts:1})).toObject(); }
   catch(e){throw e.code===11000 ? httpError(409,e.keyPattern?.requestId?'duplicate_request':'command_pending'):e;}
   await recordAudit('command.accept',user,deviceId,{commandId:c._id,target:c.action??c.target});
   // A reconnect after this read still cannot act on the old session: the recipient validates the nonce and deadline.
@@ -105,7 +110,8 @@ export async function handleAck(id,ack,epoch) {
       if(updated)signal(updated);
       return;
     }
-    const done=completion(c,ack);
+    const done=isMedia(c.action)&&ack.phase==='completed'&&!transferred(c,ack.result)
+      ? {status:'failed',error:'transfer_unconfirmed'} : completion(c,ack);
     await terminal({...filter,expiresAt:{$gt:new Date()}},done.status,done.error,done.result);
     return;
   }

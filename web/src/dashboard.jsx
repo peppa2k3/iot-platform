@@ -1,3 +1,4 @@
+import {MediaPanel} from './media.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from './auth.jsx';
 import { Alerts, Settings } from './manage.jsx';
@@ -258,8 +259,9 @@ export function App({ me, onLogout }) {
       {isOwner&&<nav aria-label="Điều hướng" className="owner-nav">
         <button aria-current={page==='dashboard'?'page':undefined} onClick={()=>setPage('dashboard')}>Giám sát</button>
         <button aria-current={page==='owner'?'page':undefined} onClick={()=>setPage('owner')}>Quản lý thiết bị</button>
+        <button aria-current={page==='media'?'page':undefined} onClick={()=>setPage('media')}>Âm thanh &amp; tệp</button>
       </nav>}
-      {isOwner&&page==='owner'?<OwnerManagement me={me} onLogout={onLogout}/>:<>
+      {isOwner&&page==='media'?<MediaPanel devices={list} commands={commands} live={live}/>:isOwner&&page==='owner'?<OwnerManagement me={me} onLogout={onLogout}/>:<>
       {me.demo&&<aside className="demo-banner" aria-label="Chế độ demo"><strong>DEMO · CHỈ ĐỌC</strong><span>Dữ liệu hoàn toàn giả lập. Không có tài khoản thật, không kết nối hay điều khiển thiết bị thật. Số liệu mẫu cập nhật mỗi 5 giây.</span></aside>}
       <div className={`connection-banner ${live?'connected':'disconnected'}`} role="status"><span className="connection-dot" />
         {live ? 'Đang nhận dữ liệu trực tiếp' : 'Đang kết nối lại máy chủ…'} <small>{live?'Đã đồng bộ thiết bị':'Tạm khóa điều khiển; không xác minh số liệu hiện tại'}</small>

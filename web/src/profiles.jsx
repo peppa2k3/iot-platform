@@ -2,7 +2,12 @@ import { useState } from 'react';
 
 const titles={environment:'Môi trường',relay:'Đầu ra số',audio:'Âm thanh',camera:'Camera',pc:'Máy tính',unknown:'Chưa phân loại'};
 export const typeName=t=>titles[t]??'Thiết bị';
+export const mediaNames={
+  'audio.play':'Phát âm thanh từ web','audio.capture':'Thu âm gửi về web',
+  'file.receive':'Nhận tệp vào S3','file.send':'Gửi tệp về web',
+};
 const names={
+  ...mediaNames,
   'relay.set':'Relay','fan.set':'Quạt','led.set':'Đèn LED','buzzer.set':'Còi',
   'audio.testTone':'Thử loa','audio.measure':'Đo tín hiệu mic','audio.loopback':'Thu và phát lại tại thiết bị',
   'audio.volume':'Đặt âm lượng','camera.configure':'Đặt mức nén JPEG',
@@ -93,12 +98,13 @@ export function ServiceControls({d,allowed,send,log}){
       }}>{names[a]}{params.durationMs?' · 3 giây':''}</button>
     </div>;
   }
-  return <div className="service-controls">{d.actions?.length?d.actions.map(control):<small>Chỉ giám sát</small>}</div>;
+  return <div className="service-controls">{d.actions?.length?d.actions.filter(a=>!mediaNames[a]).map(control):<small>Chỉ giám sát</small>}</div>;
 }
 export function commandText(c){
   const progress={sent:'Đã gửi',accepted:'Đã nhận',running:'Đang chạy'};
   const result=c.result??{};
   return [names[c.action],c.status==='pending'?progress[c.phase]:null,
+    result.bytes!=null?result.bytes+' byte':null,
     result.peak!=null?'Đỉnh '+result.peak:null,result.gaps!=null?'Gián đoạn '+result.gaps:null,
     result.volume!=null?result.volume+'%':null,result.quality!=null?'Mức '+result.quality:null,
     result.state!=null?result.state?'Bật':'Tắt':null,c.error].filter(Boolean).join(' · ');

@@ -10,14 +10,14 @@ namespace wire {
 using namespace target;
 constexpr int MaxCommand = 512;
 struct Command {
-  char id[37];
+  char id[37], ticket[37];
   const Operation *op;
   int value;
   uint64_t issued, expires;
 };
 struct Result {
   const char *error;
-  int peak, gaps;
+  int peak, gaps, bytes;
 };
 inline const cJSON *item(const cJSON *o, const char *key) {
   return cJSON_GetObjectItemCaseSensitive(o, key);
@@ -61,17 +61,23 @@ inline bool parse(const char *raw, size_t size, const char *session,
       strcmp(session, str(o, "bootId")) ||
       !iot::parseIso(str(o, "issuedAt"), out.issued) ||
       !iot::parseIso(str(o, "expiresAt"), out.expires) ||
-      out.expires <= out.issued || out.expires - out.issued > 15000)
+      out.expires <= out.issued)
     return false;
   for (const auto &op : Actions) {
     if (!op.name || strcmp(op.name, str(o, "action")))
       continue;
-    if (cJSON_GetArraySize(params) != (op.field ? 1 : 0))
+    if (out.expires - out.issued > (mediaOp(op.kind) ? 60000 : 15000) ||
+        cJSON_GetArraySize(params) != (op.field ? 1 : 0))
       return false;
     out.value = 0;
     if (op.field) {
       auto v = item(params, op.field);
-      if (op.kind == SetRelay) {
+      if (mediaOp(op.kind)) {
+        const char *ticket = str(params, "ticket");
+        if (!iot::uuid(ticket))
+          return false;
+        memcpy(out.ticket, ticket, 37);
+      } else if (op.kind == SetRelay) {
         if (!cJSON_IsBool(v))
           return false;
         out.value = cJSON_IsTrue(v);
@@ -89,6 +95,13 @@ inline bool parse(const char *raw, size_t size, const char *session,
   return false;
 }
 
+inline bool expired(const Command &c, uint64_t now) {
+  if (!c.op || !mediaOp(c.op->kind))
+    return iot::windowError(c.issued, c.expires, now) != nullptr;
+  return c.expires <= c.issued || c.expires - c.issued > 60000 ||
+         now < iot::MIN_CLOCK_MS || c.issued > now + iot::FUTURE_SKEW_MS ||
+         c.expires <= now;
+}
 // One resource per image. Rotate this RAM ledger only with a fresh MQTT UUID.
 // A newer intent supersedes older ones even after their cache slots expire.
 struct Ledger {
@@ -99,7 +112,7 @@ struct Ledger {
   Entry slots[32]{};
   uint64_t newest = 0;
   const char *claim(const Command &c, uint64_t now) {
-    if (iot::windowError(c.issued, c.expires, now))
+    if (expired(c, now))
       return "expired";
     Entry *freeSlot = nullptr;
     for (auto &s : slots) {
@@ -123,10 +136,10 @@ inline const char *boolean(bool b) { return b ? "true" : "false"; }
 struct Snapshot {
   bool ready = false, busy = false, on = false, sampled = false;
   float temperature = 0, humidity = 0;
-  int volume = 25, peak = -1, gaps = 0, quality = 15, frames = 0;
+  int fileBytes = 0, volume = 25, peak = -1, gaps = 0, quality = 15, frames = 0;
 };
 struct Packets {
-  char status[64], telemetry[64], cmd[64], ack[64], online[384], will[128],
+  char status[64], telemetry[64], cmd[64], ack[64], online[512], will[128],
       report[320];
   char boot[37];
   void init(const char *id, const char *uuid) {
@@ -135,7 +148,7 @@ struct Packets {
     snprintf(telemetry, sizeof telemetry, "iot/%s/telemetry", id);
     snprintf(cmd, sizeof cmd, "iot/%s/cmd", id);
     snprintf(ack, sizeof ack, "iot/%s/ack", id);
-    char caps[176] = {};
+    char caps[240] = {};
     if (*Required)
       snprintf(caps, sizeof caps, "\"%s\"", Required);
     for (auto &op : Actions)
@@ -153,9 +166,11 @@ struct Packets {
   void update(const Snapshot &s, int rssi) {
     char fields[160];
 #ifdef APP_AUDIO
-    snprintf(fields, sizeof fields,
-             R"("micReady":%s,"speakerReady":%s,"busy":%s,"volume":%d)",
-             boolean(s.ready), boolean(s.ready), boolean(s.busy), s.volume);
+    snprintf(
+        fields, sizeof fields,
+        R"("micReady":%s,"speakerReady":%s,"busy":%s,"volume":%d,"fileBytes":%d)",
+        boolean(s.ready), boolean(s.ready), boolean(s.busy), s.volume,
+        s.fileBytes);
     size_t len = strlen(fields);
     if (s.peak >= 0)
       snprintf(fields + len, sizeof fields - len, R"(,"peak":%d,"gaps":%d)",
@@ -194,6 +209,12 @@ struct Packets {
       case Loopback:
         snprintf(fields, sizeof fields, R"("peak":%d,"played":true)", r.peak);
         break;
+      case Capture:
+      case ReceiveFile:
+      case SendFile:
+        snprintf(fields, sizeof fields, R"("bytes":%d)", r.bytes);
+        break;
+      case Play:
       case Tone:
         strcpy(fields, R"("played":true)");
         break;

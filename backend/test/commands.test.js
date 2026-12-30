@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 // No DB, broker, or device. Populate config only for importing the model.
 Object.assign(process.env,{MONGO_URL:'mongodb://unopened.invalid/test',JWT_SECRET:'fixture-not-used-by-tests'.repeat(2),MQTT_URL:'mqtt://unopened.invalid',MQTT_PASSWORD:'unused-fixture'});
-const {ackOutcome,nextStep,envelope,publicCommand,ACK_TIMEOUT_MS,MAX_ATTEMPTS,COMMAND_TTL_MS}=await import('../src/commands.js');
+const {Command,ackOutcome,nextStep,envelope,publicCommand,ACK_TIMEOUT_MS,MAX_ATTEMPTS,COMMAND_TTL_MS}=await import('../src/commands.js');
 const now=Date.now(),epoch='current';
 const c={_id:randomUUID(),bootId:randomUUID(),brokerEpoch:epoch,target:'led',state:true,createdAt:new Date(now),sentAt:new Date(now),expiresAt:new Date(now+COMMAND_TTL_MS),attempts:1};
 test('all retries keep identical immutable wire id/session/expiry',()=>{
@@ -35,4 +35,18 @@ test('distinguishes physical state mismatch, unknown journal outcome and confirm
   assert.deepEqual(ackOutcome(c,{ok:true}),{status:'failed',error:'state_mismatch'});
   assert.deepEqual(ackOutcome(c,{ok:false,error:'outcome_unknown'}),{status:'interrupted',error:'outcome_unknown'});
   assert.deepEqual(ackOutcome({...c,target:'wake'},{ok:true}),{status:'acked'});
+});
+
+test('v3 preserves empty tone params from Mongoose to MQTT and validates the ACK',async()=>{
+  const {completion}=await import('../src/profiles.js');
+  const tone=new Command({...c,protocolVersion:3,target:'audio',action:'audio.testTone',params:{}}).toObject();
+  const packet=JSON.parse(JSON.stringify(envelope(tone)));
+  assert.deepEqual(packet.params,{});
+  assert.equal(Object.keys(packet).length,7);
+  const legacy={...tone,params:undefined};
+  assert.deepEqual(envelope(legacy).params,{});
+  assert.equal(completion(legacy,{phase:"completed",result:{played:true}}).status,"acked");
+  assert.equal(completion(tone,{phase:'completed',result:{played:true}}).status,'acked');
+  const loop=new Command({...c,protocolVersion:3,target:'audio',action:'audio.loopback',params:{durationMs:3000}}).toObject();
+  assert.deepEqual(envelope(loop).params,{durationMs:3000});
 });

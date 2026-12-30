@@ -19,5 +19,7 @@ build "${audio[@]}" wire.cpp
 "$temp/check" | node contract.mjs
 build "${audio[@]}" -I../../firmware-s3-audio/test_native/mock audio.cpp
 "$temp/check"
+build "${audio[@]}" -Imock -I../../firmware-s3-audio/test_native/mock media.cpp
+"$temp/check"
 python3 -B installer_test.py
 python3 -B discovery.py

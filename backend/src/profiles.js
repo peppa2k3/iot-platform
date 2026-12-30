@@ -20,7 +20,9 @@ const outputActions = Object.fromEntries(outputNames.map(name=>[name+'.set',{
   ready:t=>typeof t[name]==='boolean',
 }]));
 // Every v3 action defines a concurrency group, bounded input and result.
-// Mic operations are local diagnostics. No file path, URL, raw audio or image is accepted.
+// Browser commands refer to mailbox IDs only. MQTT carries a one-use ticket instead.
+const fromBox = strict({mediaId:z.string().uuid()});
+const transferred = strict({bytes:integer(1,320044)});
 const actions = new Map(Object.entries({
   ...outputActions,
   'audio.testTone':{resource:'audio',params:noArgs,result:strict({played:z.boolean()}),ready:t=>t.speakerReady},
@@ -29,6 +31,10 @@ const actions = new Map(Object.entries({
   'audio.loopback':{resource:'audio',params:strict({durationMs:integer(500,3000)}),
     result:strict({peak,played:z.boolean()}),ready:t=>t.micReady&&t.speakerReady,private:true},
   'audio.volume':{resource:'audio',params:strict({volume}),result:strict({volume}),ready:t=>t.speakerReady},
+  'audio.play':{resource:'audio',params:fromBox,result:strict({played:z.literal(true)}),ready:t=>t.speakerReady,private:true},
+  'audio.capture':{resource:'audio',params:noArgs,result:strict({bytes:z.literal(160044)}),ready:t=>t.micReady,private:true},
+  'file.receive':{resource:'audio',params:fromBox,result:transferred,ready:()=>true,private:true},
+  'file.send':{resource:'audio',params:noArgs,result:transferred,ready:t=>t.fileBytes>0,private:true},
   'camera.configure':{resource:'camera',params:strict({quality:integer(10,63)}),
     result:strict({quality:integer(10,63)}),ready:t=>t.cameraReady,private:true},
 }));
@@ -37,7 +43,7 @@ const profileDefinitions = [
   {profile:'environment.v1',label:'Môi trường',boards,required:[sensor],actions:outputCaps},
   {profile:'relay.v1',label:'Đầu ra số',boards,required:[],actions:outputCaps},
   {profile:'audio.v1',label:'Âm thanh',boards:['esp32','esp32-s3','esp32-s3-n16r8'],
-    required:['audio.health'],actions:['audio.testTone','audio.measure','audio.loopback','audio.volume']},
+    required:['audio.health'],actions:['audio.testTone','audio.measure','audio.loopback','audio.volume','audio.play','audio.capture','file.receive','file.send']},
   {profile:'camera.v1',label:'Camera',boards:['esp32-cam','esp32-s3','esp32-s3-n16r8'],
     required:['camera.health'],actions:['camera.configure']},
 ];
@@ -64,7 +70,7 @@ export const telemetry3=z.union([
   strict({...version,profile:z.literal('relay.v1'),rssi,...outputFields})
     .refine(t=>outputNames.some(n=>n in t)),
   strict({...version,profile:z.literal('audio.v1'),rssi,micReady:z.boolean(),speakerReady:z.boolean(),
-    busy:z.boolean(),volume:volume.optional(),peak:peak.optional(),gaps:integer(0,1000).optional()}),
+    busy:z.boolean(),fileBytes:integer(0,320044).optional(),volume:volume.optional(),peak:peak.optional(),gaps:integer(0,1000).optional()}),
   strict({...version,profile:z.literal('camera.v1'),rssi,cameraReady:z.boolean(),
     busy:z.boolean(),quality:integer(10,63).optional(),frames:integer(0,2147483647).optional()}),
 ]);
@@ -121,7 +127,7 @@ export const ack3=z.union([
 export function completion(c,ack) {
   if(ack.phase==='failed')return {status:'failed',error:ack.error};
   for(const key of ['state','quality','volume']){
-    if(key in c.params&&ack.result[key]!==c.params[key])return {status:'failed',error:'state_mismatch'};
+    if(key in (c.params ?? {})&&ack.result[key]!==c.params[key])return {status:'failed',error:'state_mismatch'};
   }
   if(ack.result.played===false)return {status:'failed',error:'playback_failed'};
   return {status:'acked',result:ack.result};

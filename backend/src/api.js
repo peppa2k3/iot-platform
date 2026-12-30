@@ -1,3 +1,4 @@
+import {mediaRoutes,deviceTransfer} from './media.js';
 import express from 'express';
 import mongoose from 'mongoose';
 import { fileURLToPath } from 'node:url';
@@ -25,12 +26,13 @@ export function createApp(mqttClient, {serveUi=false}={}) {
     app.use((_req,res,next)=>{
       res.set({'X-Robots-Tag':'noindex, nofollow','X-Content-Type-Options':'nosniff',
         'Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer',
-        'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
+        'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
       next();
     });
     app.get('/robots.txt',(_req,res)=>res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
   }
   let streamCount=0;
+  app.all('/api/media/transfer',deviceTransfer(mqttClient,Command,Device,id=>allowed(id)));
   app.use('/api',(req,res,next)=>{
     res.set('Cache-Control','no-store');
     if(config.REAL_DEPLOYMENT&&!['GET','HEAD'].includes(req.method)&&req.get('Origin')!==config.SITE_ORIGIN)return res.status(403).json({error:'invalid_origin'});
@@ -41,13 +43,13 @@ export function createApp(mqttClient, {serveUi=false}={}) {
   const queryActive=field=>{const ids=activeIds();return ids?{[field]:{$in:ids}}:{}};
   const commandView=(c,user)=>{
     const out=publicCommand(c);
-    if(!isOwner(user)&&isPrivateAction(out.action))delete out.result;
+    if(!isOwner(user)&&isPrivateAction(out.action)){delete out.result;delete out.params;}
     return out;
   };
   const view = (d,user) => {
     const out=publicDevice(d,mqttClient.presenceEpoch,Date.now(),config.OFFLINE_AFTER_SEC*1000);
     if(!isOwner(user) && out.deviceType==='audio' && out.telemetry){
-      const {peak,gaps,...health}=out.telemetry;
+      const {peak,gaps,fileBytes,...health}=out.telemetry;
       out.telemetry=health;
     }
     const can=permissions(user).includes('device:command');
@@ -61,6 +63,7 @@ export function createApp(mqttClient, {serveUi=false}={}) {
     if(credentialRegistryEnabled)s.credentials=registryReady();
     res.status(Object.values(s).every(Boolean)?200:503).json(s);
   });
+  app.use('/api/media',authenticate,ownerOnly,mediaRoutes());
   app.use('/api', authRoutes(), authenticate, allow('device:read'));
   app.use('/api/owner',ownerOnly,ownerRoutes(mqttClient));
   app.get('/api/profiles',(_req,res)=>res.json({protocolVersion:3,profiles:catalog}));

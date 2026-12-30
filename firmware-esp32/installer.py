@@ -63,5 +63,5 @@ def upload(port, target, prebuilt):
 
 
 if __name__ == "__main__":
-    print("IoT Platform v1.5 | ESP32 v0.4.0 | MQTT v3")
+    print("IoT Platform | ESP32 | MQTT v3 | Audio v0.5.0 / other v0.4.0")
     setup_device.run(sys.modules[__name__])
