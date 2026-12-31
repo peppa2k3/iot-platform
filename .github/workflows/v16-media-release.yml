@@ -1,0 +1,86 @@
+name: IoT v1.6 S3 Media app release
+on:
+  push:
+    branches: [deploy/v1.6-s3-media]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: iot-v16-media-publication
+  cancel-in-progress: false
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm --prefix backend ci
+      - run: npm --prefix backend test
+      - name: Build exact app image and publish by digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          USERNAME: ${{ github.actor }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          tag="v16-media-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          image="ghcr.io/peppa2k3/iot-platform:$tag"
+          docker build --platform linux/amd64 -f Dockerfile.real \
+            --label org.opencontainers.image.source=https://github.com/peppa2k3/iot-platform \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label org.opencontainers.image.version=1.6-s3-media \
+            --label io.github.peppa2k3.iot-platform.role=app \
+            -t "$image" .
+          tested="$(docker image inspect "$image" --format '{{.Id}}')"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$USERNAME" --password-stdin
+          unset GH_TOKEN
+          docker push "$image" | tee /tmp/audio-push.log
+          docker logout ghcr.io
+          python3 - "$tag" "$tested" <<'PY'
+          import hashlib,json,re,sys,os,time
+          from urllib.request import Request,urlopen
+          tag,tested=sys.argv[1:]
+          raw=open('/tmp/audio-push.log').read()
+          hits=re.findall(r'^'+re.escape(tag)+r': digest: (sha256:[0-9a-f]{64}) size: [0-9]+$',raw,re.M)
+          assert len(hits)==1
+          digest=hits[0]
+          token=json.load(urlopen('https://ghcr.io/token?service=ghcr.io&scope=repository:peppa2k3/iot-platform:pull',timeout=20))['token']
+          base='https://ghcr.io/v2/peppa2k3/iot-platform'
+          accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
+          def fetch(path,expected,manifest=False):
+              with urlopen(Request(base+path,headers={'Authorization':'Bearer '+token,'Accept':accept}),timeout=20) as r:
+                  raw=r.read(2000000)
+                  if manifest: assert r.headers.get('Docker-Content-Digest')==expected
+              assert 'sha256:'+hashlib.sha256(raw).hexdigest()==expected
+              return json.loads(raw)
+          def check():
+              m=fetch('/manifests/'+tag,digest,True)
+              assert m==fetch('/manifests/'+digest,digest,True)
+              ids={digest}
+              if 'manifests' in m:
+                  child=[e['digest'] for e in m['manifests'] if e.get('platform',{}).get('os')=='linux' and e.get('platform',{}).get('architecture')=='amd64']
+                  assert len(child)==1
+                  ids.add(child[0]);m=fetch('/manifests/'+child[0],child[0],True)
+              cd=m['config']['digest'];ids.add(cd);cfg=fetch('/blobs/'+cd,cd)
+              assert tested in ids
+              labels=cfg['config']['Labels']
+              assert cfg['os']=='linux' and cfg['architecture']=='amd64' and cfg['config']['User']=='1000:1000'
+              assert labels['org.opencontainers.image.revision']==os.environ['GITHUB_SHA'] and labels['org.opencontainers.image.version']=='1.6-s3-media' and labels['io.github.peppa2k3.iot-platform.role']=='app'
+          for i in range(4):
+              try:
+                  check();break
+              except Exception:
+                  if i==3:raise SystemExit('Immutable public archive verification failed')
+                  time.sleep(5)
+          print('VERIFIED_V16_APP=ghcr.io/peppa2k3/iot-platform@'+digest)
+          PY
+
