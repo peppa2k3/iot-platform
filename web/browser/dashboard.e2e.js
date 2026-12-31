@@ -1,8 +1,10 @@
 import { test, expect } from '@playwright/test';
 
 test('built dashboard: real SSE dedup, range, triage filters, reconnect, and phone viewport', async ({page,request},info)=>{
+  expect((await request.post('/_fixture/reset-samples')).ok()).toBe(true);
   await page.goto('/');
   const sensor=page.getByRole('region',{name:'Phòng máy'});
+  await sensor.getByText('Lịch sử cảm biến',{exact:true}).click();
   await expect(sensor.getByText(/Lịch sử 10 mẫu/)).toBeVisible();
   await expect(sensor.getByRole('button',{name:'Bật Đèn LED'})).toBeEnabled();
   await expect(page.getByRole('region',{name:'Kho thiết bị'}).getByText('Lỗi cảm biến',{exact:true})).toBeVisible();
@@ -16,6 +18,7 @@ test('built dashboard: real SSE dedup, range, triage filters, reconnect, and pho
   await expect.poll(async()=> (await counts())['/api/devices/lab-a/telemetry']).toBe(readsBefore+1);
   await expect(sensor.getByRole('img',{name:/biểu đồ lịch sử độ ẩm/i})).toBeVisible();
   await page.screenshot({path:info.outputPath('desktop.png'),fullPage:true});
+  await page.getByText('Tìm và lọc thiết bị').click();
   await page.getByLabel('Tìm thiết bị').fill('kho thiet bi');
   await expect(page.getByRole('heading',{name:'Kho thiết bị'})).toBeVisible();
   await expect(sensor).toHaveCount(0);
@@ -33,6 +36,7 @@ test('built dashboard: real SSE dedup, range, triage filters, reconnect, and pho
   await expect(sensor.getByRole('button',{name:'Bật Đèn LED'})).toBeDisabled();
   await expect.poll(async()=> (await counts())['/api/stream'], {timeout:20_000}).toBeGreaterThan(connectionsBefore);
   await expect(sensor.getByRole('button',{name:'Bật Đèn LED'})).toBeEnabled({timeout:15_000});
+  await sensor.getByText('Lịch sử cảm biến',{exact:true}).click();
   await expect(sensor.getByText(/Lịch sử 11 mẫu/)).toBeVisible();
   await page.setViewportSize({width:360,height:800});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);

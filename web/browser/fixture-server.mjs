@@ -46,6 +46,7 @@ const server=createServer(async(req,res)=>{
  // including auth, device settings, commands and alerts. No synthetic action path.
  if(demo&&(req.method!=='GET'||path.startsWith('/_fixture/')))return json(res,{error:'demo_read_only'},405);
  if(!demo)counts[path]=(counts[path]||0)+1;
+ if(path==='/api/health')return json(res,{mqtt:true,mongo:true});
  if(path==='/api/auth/me') return json(res,demo
    ? {username:'Khách demo',role:'viewer',permissions:['device:read'],demo:true}
    : {username:'demo',role:'operator',permissions:['device:read','device:command']});
@@ -69,6 +70,11 @@ const server=createServer(async(req,res)=>{
  }
  const commands=/^\/api\/devices\/([a-z-]+)\/commands$/.exec(path);
  if(commands&&req.method==='GET') return json(res,[]);
+ if(!demo&&path==='/_fixture/reset-samples'&&req.method==='POST'){
+   const id=devices[0]._id;
+   samples.set(id,Array.from({length:10},(_,i)=>sample(id,i)));
+   return json(res,{ok:true});
+ }
  if(path==='/_fixture/pulse'&&req.method==='POST'){
    const d=devices[0]; const row=sample(d._id,10);
    const list=samples.get(d._id); if(!list.some(x=>x._id===row._id))list.push(row);

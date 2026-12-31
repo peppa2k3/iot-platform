@@ -1,3 +1,4 @@
+import {AuditPanel} from './activity.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { call } from './auth.jsx';
 import { ProfileFields,ProfileInfo,readProfile } from './profiles.jsx';
@@ -40,13 +41,13 @@ function Onboarding({data}) {
     <ol><li>Đăng ký mã thiết bị, lưu thông tin MQTT mới vào nơi bảo mật.</li><li>Đối chiếu SHA-256 CA với nguồn tin cậy, dùng CA công khai và tên máy chủ TLS chính xác để cấu hình firmware. Không bỏ qua kiểm tra chứng chỉ.</li><li>Chọn đúng loại board và nạp firmware theo hướng dẫn trong repository, với đầu ra vật lý được tách khỏi tải.</li><li>Chờ thiết bị gửi tín hiệu kết nối. Thiết bị mới chỉ giám sát cho đến khi được xác minh an toàn.</li></ol>
   </section>;
 }
-function DeviceCard({d,profiles,busy,available,onRun,onConfirm}) {
+function DeviceCard({d,live,profiles,busy,available,onRun,onConfirm}) {
   const id=d.deviceId;
   const capabilities=Array.isArray(d.capabilities)?d.capabilities.filter(x=>typeof x==='string'):[];
   return <section aria-label={id} className="owner-device">
     <header><div><h3>{d.name||id}</h3><small>{id}</small></div><span className={`status-pill ${d.enrollment==='active'?'good':d.enrollment==='revoked'?'bad':'muted'}`}>{states[d.enrollment]??'Chưa xác định'}</span></header>
-    <dl className="owner-meta"><div><dt>Kết nối</dt><dd>{!available?'Chưa xác minh':d.enrollment==='revoked'?'Đã thu hồi kết nối':d.lifecycle==='pending'?'Chờ kết nối lần đầu':d.online===true?'Trực tuyến':d.online===false?'Mất kết nối':'Chưa xác minh'}</dd></div><div><dt>Tín hiệu cuối</dt><dd>{time(d.lastSeen)}</dd></div><div><dt>Chế độ</dt><dd>{d.commissioned?'Đã hoàn tất cài đặt':'Chưa hoàn tất cài đặt'}</dd></div><div><dt>Khả năng báo cáo</dt><dd>{capabilities.join(', ')||'Chưa xác minh'}</dd></div></dl>
-    <ProfileInfo d={d}/>
+    <dl className="owner-meta"><div><dt>Kết nối</dt><dd>{!available||!live?'Chưa xác minh':d.enrollment==='revoked'?'Đã thu hồi kết nối':d.lifecycle==='pending'?'Chờ kết nối lần đầu':d.online===true?'Trực tuyến':d.online===false?'Mất kết nối':'Chưa xác minh'}</dd></div><div><dt>Tín hiệu cuối</dt><dd>{time(d.lastSeen)}</dd></div><div><dt>Chế độ</dt><dd>{d.commissioned?'Đã hoàn tất cài đặt':'Chưa hoàn tất cài đặt'}</dd></div></dl>
+    <ProfileInfo d={d} capabilities={capabilities}/>
     {profiles?.length>0&&d.enrollment==='active'&&<details><summary>Hồ sơ và quyền điều khiển</summary>
       <form key={JSON.stringify(d.binding)} onSubmit={e=>{
         e.preventDefault();
@@ -69,12 +70,12 @@ function DeviceCard({d,profiles,busy,available,onRun,onConfirm}) {
   </section>;
 }
 
-export function OwnerManagement({me,onLogout}) {
+export function OwnerManagement({me,onLogout,live=true}) {
   if(!canManageOwner(me))return <p role="alert">Không có quyền quản lý thiết bị.</p>;
-  return <ManagementContent me={me} onLogout={onLogout}/>;
+  return <ManagementContent live={live} me={me} onLogout={onLogout}/>;
 }
-function ManagementContent({me,onLogout}){
-  const [inventory,setInventory]=useState(null), [onboarding,setOnboarding]=useState(null), [audit,setAudit]=useState(null);
+function ManagementContent({me,onLogout,live}){
+  const [inventory,setInventory]=useState(null), [onboarding,setOnboarding]=useState(null), [audit,setAudit]=useState();
   const [reload,setReload]=useState(0), [error,setError]=useState(''),[note,setNote]=useState(''),[search,setSearch]=useState('');
   const [busy,setBusy]=useState(false),[credentials,setCredentials]=useState(null),[confirmation,setConfirmation]=useState(null);
   const lock=useRef(false),mounted=useRef(false),confirmRef=useRef(null),credentialRef=useRef(null);
@@ -94,6 +95,7 @@ function ManagementContent({me,onLogout}){
     void sync();const poll=setInterval(sync,10000);
     call('/api/owner/onboarding','GET',undefined,{signal:c.signal}).then(data=>{if(!c.signal.aborted)setOnboarding(data);})
       .catch(()=>{if(!c.signal.aborted)setOnboarding(null);});
+    setAudit(undefined);
     call('/api/audit?limit=50','GET',undefined,{signal:c.signal}).then(data=>{if(!c.signal.aborted)setAudit(data);})
       .catch(()=>{if(!c.signal.aborted)setAudit(null);});
     return()=>{clearInterval(poll);c.abort();};
@@ -147,10 +149,10 @@ function ManagementContent({me,onLogout}){
     <section><div className="section-heading"><h2>Danh sách đăng ký</h2><span>{shown.length}/{all.length} thiết bị</span></div>
       <label>Tìm thiết bị<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Mã, tên, khu vực hoặc nhóm"/></label>
     </section>
-    <div className="owner-grid">{shown.map(d=><DeviceCard profiles={onboarding?.profiles} key={d.deviceId} d={d} busy={unavailable} available={available} onRun={run} onConfirm={setConfirmation}/>)}</div>
+    <div className="owner-grid">{shown.map(d=><DeviceCard live={live} profiles={onboarding?.profiles} key={d.deviceId} d={d} busy={unavailable} available={available} onRun={run} onConfirm={setConfirmation}/>)}</div>
     {inventory&&shown.length===0&&<p>Không có thiết bị phù hợp.</p>}
     <OwnerUsers me={me} onLogout={onLogout} onChange={()=>setReload(v=>v+1)}/>
-    <section><h2>Nhật ký quản trị gần đây</h2>{audit===null?<p>Chưa tải được nhật ký.</p>:audit.length===0?<p>Chưa có nội dung.</p>:<ul className="owner-audit">{audit.map((a,i)=><li key={a._id??i}><small>{time(a.at)}</small><strong>{a.action}</strong><span>{a.actor} · {a.subject}</span></li>)}</ul>}</section>
+    <AuditPanel entries={audit} retry={()=>setReload(v=>v+1)}/>
   </div>;
 }
 

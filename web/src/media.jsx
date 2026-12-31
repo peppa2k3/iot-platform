@@ -43,10 +43,31 @@ function Preview({item}){
     <a href={url} download={item.kind==='wav'?item.name:item.name+'.bin'}>Tải về máy</a></>;
 }
 
-function DeviceSelect({label,options,id,setId,disabled}){
+function UploadZone({kind,locked,onPick}) {
+  const [file,setFile]=useState(null);
+  const [drag,setDrag]=useState(false);
+  const audio=kind==='wav';
+  function choose(files) {
+    if(locked||!files?.length)return;
+    if(files.length===1)setFile({name:files[0].name,bytes:files[0].size});
+    onPick(files,kind);
+  }
+  return <label className={'dropzone'+(drag?' dragging':'')} aria-disabled={locked}
+    onDragOver={e=>{e.preventDefault();if(!locked)setDrag(true);}}
+    onDragLeave={()=>setDrag(false)}
+    onDrop={e=>{e.preventDefault();setDrag(false);choose(e.dataTransfer.files);}}>
+    <input type="file" aria-label={audio?'Chọn âm thanh':'Chọn tệp'} accept={audio?'audio/*':undefined}
+      disabled={locked} onChange={e=>{choose(e.target.files);e.target.value='';}}/>
+    <strong>{audio?'Chọn âm thanh':'Chọn tệp'}</strong>
+    <small>Hoặc kéo thả vào đây · {audio?'Tối đa 10 giây, 8 MiB':'Tối đa 320.044 byte'}</small>
+    {file&&<span aria-live="polite">{file.name} · {size(file.bytes)}</span>}
+  </label>;
+}
+
+function DeviceSelect({label,options,id,setId,disabled,live}){
   return <label>{label}<select value={id} disabled={disabled} onChange={e=>setId(e.target.value)}>
     <option value="">Chọn thiết bị</option>
-    {options.map(d=><option value={d._id} key={d._id}>{d.name||d._id} · {d._id} {d.online?'':'· Ngoại tuyến'}</option>)}
+    {options.map(d=><option value={d._id} key={d._id}>{d.name||d._id} · {d._id} {!live?'· Chưa xác minh':d.lifecycle==='pending'?'· Chờ kết nối':d.online?'':'· Ngoại tuyến'}</option>)}
   </select></label>;
 }
 
@@ -55,21 +76,29 @@ export function MediaPanel({devices,commands,live}){
   const [source,setSource]=useState(''),[dest,setDest]=useState('');
   const from=options.find(d=>d._id===source), to=options.find(d=>d._id===dest);
   const [items,setItems]=useState([]),[selected,select]=useState('');
+  const [loading,setLoading]=useState(true);
   const item=items.find(m=>m.id===selected);
   const [working,work]=useState(false),[recording,record]=useState(false);
   const [error,fail]=useState(''),[job,setJob]=useState(null);
   const rec=useRef(null),session=useRef(null),revision=useRef(0);
   const pending=job?.status==='pending',locked=working||pending;
-  const can=(d,a)=>!locked&&live&&d?.online&&d.availableActions?.includes(a);
-  async function refresh(commandId){
+  const current=d=>live&&d?.online&&d.lifecycle!=='pending'&&d.reportReady===true;
+  const can=(d,a)=>!locked&&current(d)&&d.availableActions?.includes(a)&&
+    !commands[d._id]?.some(c=>c.target==='audio'&&c.status==='pending');
+  function changeDevice(setId,id){
+    if(locked)return;
+    setJob(null);fail('');setId(id);
+  }
+  async function refresh(commandId,uploadId){
     const rev=++revision.current;
     try{
       const list=await call(endpoint);
       if(rev!==revision.current)return;
       setItems(list);
-      const incoming=commandId&&list.find(m=>m.commandId===commandId);
+      const incoming=uploadId?list.find(m=>m.id===uploadId):commandId&&list.find(m=>m.commandId===commandId);
       select(id=>incoming?.id??(list.some(m=>m.id===id)?id:''));
     }catch(e){if(rev===revision.current)fail(displayError(e));}
+    finally{if(rev===revision.current)setLoading(false);}
   }
   useEffect(()=>{
     const scope=new AbortController();
@@ -110,6 +139,7 @@ export function MediaPanel({devices,commands,live}){
   function send(d,action,mediaId){
     if(!can(d,action))return;
     if(action==='file.receive'&&d.telemetry?.fileBytes&&!window.confirm('Thay tệp đang lưu tạm trên '+d._id+'?'))return;
+    if(!mediaId)select('');
     run(async signal=>{
       const body={requestId:crypto.randomUUID(),bootId:d.bootId,action,params:mediaId?{mediaId}:{}};
       setJob(await call('/api/devices/'+d._id+'/commands','POST',body,{signal}));
@@ -125,15 +155,16 @@ export function MediaPanel({devices,commands,live}){
       signal:AbortSignal.any([signal,AbortSignal.timeout(25000)])});
     const data=await response.json();
     if(!response.ok)throw Error(data.error);
-    select(data.id);
-    await refresh();
+    await refresh(null,data.id);
   }
-  function pick(e,kind){
-    const file=e.target.files?.[0];
-    e.target.value='';
-    if(file)run(signal=>upload(file,kind,signal));
+  function pick(files,kind){
+    select('');
+    if(files.length!==1){fail('Mỗi lần chỉ chọn một tệp.');return;}
+    const file=files[0];
+    run(signal=>upload(file,kind,signal));
   }
   function start(){
+    select('');
     run(async signal=>{
       if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error('Cần HTTPS và trình duyệt hỗ trợ mic.');
       const stream=await navigator.mediaDevices.getUserMedia({audio:true});
@@ -161,41 +192,45 @@ export function MediaPanel({devices,commands,live}){
     job.status==='failed'?(errors[job.error]??'Thiết bị báo lỗi '+job.error):'Chưa rõ kết quả. Kiểm tra kho tạm và lịch sử lệnh.';
   return <div className="media-panel">
     <div className="media-head"><div><h2>Âm thanh &amp; tệp</h2>
-      <small>Owner · S3 N16R8 v0.5.0 · Dữ liệu tạm tự xóa sau 15 phút hoặc khi server khởi động lại.</small></div>
+      <small>Dữ liệu tạm tự xóa sau 15 phút hoặc khi server khởi động lại.</small><details className="technical"><summary>Chi tiết kỹ thuật</summary><small>Owner · S3 N16R8 v0.5.0 · audio.v1</small></details></div>
       <button onClick={()=>refresh()} disabled={working}>Làm mới kho</button></div>
     {!live&&<p role="status">Mất kết nối trực tiếp. Tạm khóa lệnh thiết bị.</p>}
-    {!options.some(d=>d.actions?.some(a=>mediaNames[a]))&&<p>Trong Quản lý thiết bị, gán audio.v1 và cấp các lệnh âm thanh, tệp cần dùng cho firmware mới.</p>}
+    {!options.some(d=>d.actions?.some(a=>mediaNames[a]))&&<p>Trong Quản lý thiết bị, chọn hồ sơ âm thanh và cấp quyền truyền tệp hoặc âm thanh.</p>}
     <div className="media-grid">
       <section><small className="eyebrow">01 · NGUỒN</small><h2>Từ trình duyệt</h2>
         {recording?<div className="media-row"><strong role="status">● Đang ghi</strong>
           <button onClick={()=>rec.current?.stop()}>Dừng và lưu</button><button onClick={()=>rec.current?.cancel()}>Hủy</button></div>:
           <button disabled={locked} onClick={start}>Ghi mic và lưu lên web · tối đa 10 giây</button>}
-        <label>Âm thanh ≤ 10 giây · tối đa 8 MiB<input type="file" accept="audio/*" disabled={locked} onChange={e=>pick(e,'wav')}/></label>
-        <label>Tệp bất kỳ · tối đa 320.044 byte<input type="file" disabled={locked} onChange={e=>pick(e,'file')}/></label>
+        <UploadZone kind="wav" locked={locked} onPick={pick}/>
+        <UploadZone kind="file" locked={locked} onPick={pick}/>
         <h2>Từ thiết bị</h2>
-        <DeviceSelect label="Thiết bị nguồn" options={options} id={source} setId={setSource} disabled={locked}/>
+        <DeviceSelect live={live} label="Thiết bị nguồn" options={options} id={source} setId={id=>changeDevice(setSource,id)} disabled={locked}/>
+        {from&&!current(from)&&<small>Chưa có tín hiệu mới. Tạm khóa thu và lấy tệp.</small>}
         <small>Người cạnh S3 cần nhấn nhanh BOOT trong 15 giây để đồng ý gửi bản ghi lên web. Đặt âm lượng trên 0.</small>
         <div className="media-row"><button disabled={!can(from,'audio.capture')||!from?.telemetry?.volume} onClick={()=>send(from,'audio.capture')}>Yêu cầu thu 5 giây</button>
           <button disabled={!can(from,'file.send')} onClick={()=>send(from,'file.send')}>Lấy tệp từ S3</button></div>
       </section>
       <section><small className="eyebrow">02 · KHO TẠM</small><h2>Chọn nội dung ({items.length}/32)</h2>
-        {!items.length&&<p>Chưa có dữ liệu. Ghi âm hoặc tải một tệp lên để bắt đầu.</p>}
-        <div className="media-items">{items.map(m=><button key={m.id} aria-pressed={m.id===selected} onClick={()=>select(m.id)}>
+        {loading?<p role="status">Đang tải kho tạm…</p>:!items.length&&!error&&<p>Chưa có dữ liệu. Ghi âm hoặc tải một tệp lên để bắt đầu.</p>}
+        <div className="media-items">{items.map(m=><button key={m.id} disabled={locked} aria-pressed={m.id===selected} onClick={()=>{setJob(null);select(m.id);}}>
           <b>{m.name}</b><span>{m.kind==='wav'?((m.bytes-44)/32000).toFixed(1)+' giây':size(m.bytes)} · {m.source} · {clock(m.createdAt)}</span>
         </button>)}</div>
+        {item&&<><small>{size(item.bytes)} · Hết hạn lúc {clock(item.expiresAt)}</small><Preview key={item.id} item={item}/></>}
+        {item&&<button className="media-delete" disabled={locked} onClick={()=>run(async()=>{await call(endpoint+'/'+item.id,'DELETE');await refresh();})}>Xóa khỏi kho web</button>}
       </section>
       <section><small className="eyebrow">03 · ĐÍCH</small><h2>{item?.name??'Chưa chọn tệp'}</h2>
-        {item&&<><small>{size(item.bytes)} · Hết hạn lúc {clock(item.expiresAt)}</small><Preview key={item.id} item={item}/></>}
-        <DeviceSelect label="Thiết bị đích" options={options} id={dest} setId={setDest} disabled={locked}/>
-        {to&&<small>{to.telemetry?.fileBytes?'Đang giữ '+size(to.telemetry.fileBytes):'Bộ nhớ tệp trống'} · Âm lượng {to.telemetry?.volume??'–'}%</small>}
+
+        <DeviceSelect live={live} label="Thiết bị đích" options={options} id={dest} setId={id=>changeDevice(setDest,id)} disabled={locked}/>
+        {to&&!current(to)&&<small>Chưa xác minh bộ nhớ và âm lượng. Tạm khóa gửi.</small>}
+        {current(to)&&<small>{to.telemetry?.fileBytes==null?'Chưa rõ bộ nhớ':to.telemetry.fileBytes?'Đang giữ '+size(to.telemetry.fileBytes):'Bộ nhớ tệp trống'} · Âm lượng {to.telemetry?.volume??'–'}%</small>}
         <button className="media-play" disabled={item?.kind!=='wav'||!can(to,'audio.play')||!to?.telemetry?.volume}
           onClick={()=>send(to,'audio.play',item.id)}>Phát trên loa S3</button>
         <button disabled={!item||!can(to,'file.receive')} onClick={()=>send(to,'file.receive',item.id)}>Gửi vào bộ nhớ S3</button>
         <small>S3 chỉ giữ một tệp trong RAM, tối đa 15 phút hoặc đến khi mất phiên MQTT. Tệp không tự chạy.</small>
-        {item&&<button className="media-delete" disabled={locked} onClick={()=>run(async()=>{await call(endpoint+'/'+item.id,'DELETE');await refresh();})}>Xóa khỏi kho web</button>}
+
       </section>
     </div>
-    {error&&<p role="alert">{error}</p>}
+    {error&&<p className="media-status" role="alert">{error}</p>}
     {(job||working)&&<p role="status" className="media-status">{job?mediaNames[job.action]+' · '+job.deviceId+' · '+result:recording?'Đang thu mic trình duyệt…':'Đang xử lý…'}</p>}
   </div>;
 }

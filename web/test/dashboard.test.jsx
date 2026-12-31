@@ -31,6 +31,7 @@ beforeEach(() => {
   vi.stubGlobal('EventSource', Stream);
   vi.stubGlobal('fetch',vi.fn(async(url,opts)=>{
     requests.push({url,opts});
+    if(url==='/api/health') return response({mqtt:true});
     if(url==='/api/devices') return response(lists);
     if(url.includes('/telemetry?')) return response(history);
     if(url.includes('/commands')) return response(commandList);

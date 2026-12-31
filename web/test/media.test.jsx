@@ -19,7 +19,7 @@ it('converts 10s mono to exact PCM16 LE header and refuses overlong clips',()=>{
 it('selects the capture by command ID and relays only the chosen WAV to the chosen speaker',async()=>{
   const list=[],sent=[];
   const item={id:'recorded',name:'mic.wav',kind:'wav',commandId:'one',source:'esp-a',bytes:160044};
-  const devices=['esp-a','esp-b'].map(_id=>({_id,deviceType:'audio',bootId:_id+'-boot',online:true,
+  const devices=['esp-a','esp-b'].map(_id=>({_id,deviceType:'audio',bootId:_id+'-boot',online:true,reportReady:true,
     actions:['audio.capture','audio.play'],availableActions:['audio.capture','audio.play'],telemetry:{volume:25}}));
   const job={_id:'one',deviceId:'esp-a',action:'audio.capture',status:'pending',expiresAt:new Date(Date.now()+60000)};
   vi.stubGlobal('fetch',vi.fn(async(url,options={})=>{
